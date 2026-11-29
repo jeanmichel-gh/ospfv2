@@ -377,7 +377,8 @@ routescope's `docs/design/shared-vm.md` (approved 2026-11-22).
 A plan that spans more than one session lives here, with its status, so
 the next reader sees the direction without rebuilding it from a chat.
 **Update the status in the pull request that moves it.** Status measured
-2026-11-13 at `ccad43f`, by grepping the code. The plan across the four
+2026-11-13 at `ccad43f`, by grepping the code; SR in OSPF measured
+2026-11-29 at `c943348`, from the merged pull requests. The plan across the four
 repositories (routescope, ospfv2, bgp4r, isis) is in routescope's
 `CLAUDE.md`, "Where the work is going". This section is ospfv2's part.
 
@@ -397,7 +398,7 @@ From `docs/console-plan.md`, "Changes needed in ospfv2", and
 | ospfd socket on a volume | Done | `docker-compose.yml:117`, `ospfd-run` |
 | `api.info`, version and methods | Done | `daemon/api.rb:75`. routescope asks it from jeanmichel-gh/routescope#129 on. |
 | `show.topology` and the `topology` event | Done | `docs/design/ospf-topology.md`, #48, #49 |
-| Recorded API fixtures in `test/fixtures/api/` | Replaced | routescope's `docs/design/api-contract.md`: `test/support/routescope_vocabulary.rb` is what routescope reads, copied from its `rake vocabulary`; `test/unit/daemon/routescope_vocabulary_test.rb` holds ospfd's API to it. Refresh the copy when routescope reads something new. |
+| Recorded API fixtures in `test/fixtures/api/` | Replaced | routescope's `docs/design/api-contract.md`: `test/support/routescope_vocabulary.rb` is what routescope reads, copied from its `rake vocabulary`; `test/unit/daemon/routescope_vocabulary_test.rb` holds ospfd's API to it. Refresh the copy when routescope reads something new; last refreshed in #78, for ospfd's SR keys (routescope #395). |
 | systemd unit for a native ospfd | Not started | No unit file in the repo |
 | Simulator: link metric | Done | `web/server.rb:107` |
 | Simulator: refresh or flush one LSA | Done | `Simulator#lsa_refresh`, `#lsa_flush`; `POST /api/lsa/refresh`, `/flush`. `docs/design/sim-lsa-actions.md` |
@@ -456,7 +457,8 @@ routescope's plan: the user guide's ExStart line was this bug.
 
 ### SR in OSPF, P7 in routescope's `docs/protocol-coverage.md`
 
-Specified in `docs/design/sr-ospf.md` (approved 2026-11-25, #65). Its
+Specified in `docs/design/sr-ospf.md` (approved 2026-11-25, #65).
+**Built, steps 0 to 5 and 8 (2026-11-28).** Its
 nine open questions keep the draft's answers until the owner changes
 them. The build order:
 
@@ -466,10 +468,17 @@ them. The build order:
 | 1 | Opaque LSAs (RFC 5250): the O bit in DDs, types 9 to 11, a link-scope database | Done, #69 |
 | 2 | Router Information (RFC 7770), with SR-Algorithm, SRGB and SRLB | Done, #70 |
 | 3 | Extended prefix and link LSAs (RFC 7684) | Done, #71: codec and reading; origination is step 4's |
-| 4 | SR-MPLS (RFC 8665): SIDs, the label table, label routes by netlink | Done: configuration and origination (#72), calculation and API (#74), forwarding (#75) |
+| 4 | SR-MPLS (RFC 8665): SIDs, the label table, label routes by netlink | Done: configuration and origination (#72), `show.database` detail for opaque LSAs (#73), calculation and API (#74), forwarding (#75) |
 | 5 | The simulator sends SR LSAs | Done, #76 |
 | 6 | TI-LFA | Its own spec, later |
-| 8 | The labs: `ospf-sr` (main), `ospf-sr-frr` (interop), `test/lab/sr_test.sh` and CI's `sr` job | Done, #77 |
+| 8 | The labs: `ospf-sr` (main), `ospf-sr-frr` (interop), `test/lab/sr_test.sh` and CI's `sr` job | Done, #77; the kernel label test in the `sr` job, #79 |
+
+The dissector's RI and extended LSA TLVs, each with its `key`, are #80
+(answer 7). routescope's views are built (`docs/design/sr-ospf-views.md`,
+routescope #319): #328, #330, #334, #395, #397, #399, and #401, which
+runs `ospf-sr-frr` in its CI's lane a. Left open: TI-LFA in ospfd (step
+6, a spec of its own) and the two-area lab for inter-area SIDs (open
+question 7). P9, flex-algo in OSPF, has no spec yet.
 
 ### Noted for later, from the owner, 2026-11-13
 

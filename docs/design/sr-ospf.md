@@ -1,6 +1,8 @@
 # Segment routing in ospfd
 
-Status: approved by the owner 2026-11-25, merged in #65. Not built.
+Status: approved by the owner 2026-11-25, merged in #65. Built
+2026-11-28, #68 to #80: steps 0 to 5 and 8. Step 6, TI-LFA, is out of
+this spec.
 The open questions at the end keep the answers this document gives
 until the owner changes them.
 
@@ -904,7 +906,8 @@ items 3 and 4). This step adds to it and does not rewrite it.
   3x2 SR grid labels every grid SID through the simulator, in the
   simulator's SRGB, and reads the simulator's RI. FRR beside the
   simulator is the spec's gate; it waits for the labs (step 8).
-- **Not here:** the simulator pane shows no SIDs yet. The dissector's
+- **Not here:** the simulator pane's SIDs, which came later, in
+  routescope #399 (its hover names each router's SRGB and SID). The dissector's
   opaque TLVs with `key` (answer 7) came later; see "As built, the
   dissector".
 
@@ -951,7 +954,8 @@ today (routescope `docs/sr-mpls.md`):
   the RI LSA on FRR.
 - Scenarios: `mpls_label` works as is; `ospf_route` gains `label`.
 
-routescope's spec is `docs/design/sr-ospf-views.md` (routescope #319).
+routescope's spec is `docs/design/sr-ospf-views.md` (routescope #319),
+built in routescope #328, #330, #334, #395, #397, #399 and #401.
 It recorded these on FRR 10.2.1; the interop step checks against them:
 
 - FRR sends two Adj-SIDs per adjacency without TI-LFA: one with flags
