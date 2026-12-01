@@ -478,8 +478,8 @@ The dissector's RI and extended LSA TLVs, each with its `key`, are #80
 routescope #319): #328, #330, #334, #395, #397, #399, and #401, which
 runs `ospf-sr-frr` in its CI's lane a. Left open: TI-LFA in ospfd (step
 6, a spec of its own) and the two-area lab for inter-area SIDs (open
-question 7). P9, flex-algo in OSPF, is drafted in
-`docs/design/flex-algo.md`, for the owner's approval.
+question 7). P9, flex-algo in OSPF, is specified in
+`docs/design/flex-algo.md` (approved 2026-12-01, #82), and not built.
 
 ### Noted for later, from the owner, 2026-11-13
 
