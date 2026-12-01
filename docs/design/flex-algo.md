@@ -397,8 +397,8 @@ has flex-algorithm statements, but its documentation could not be read
 on 2026-12-01: juniper.net's routing-options pages redirect to
 networkingdocs.hpe.com, which answered 404. As sr-ospf.md did for
 `source-packet-routing`, the leaves are checked against Juniper's pages
-before the schema is written, and the differences go to the owner
-(decision 3).
+before the schema is written: Junos's leaves where its pages confirm
+them, ospfd's own where Junos has none (decision 3).
 
 ```
 set protocols ospf admin-groups red 1
