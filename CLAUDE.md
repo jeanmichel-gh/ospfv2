@@ -182,6 +182,7 @@ others the code cites:
 | 5250 | opaque LSAs | `lsa/opaque.rb`, dissector, `core/validation.rb` |
 | 7684, 7770, 8665 | extended LSAs, Router Information, SR | `core/validation.rb`, `fault.rb`, `core/tlv.rb`, `core/router_information.rb`, `core/extended.rb` |
 | 3630 | TE LSAs | `lsa/traffic_engineering.rb`, `lsa/tlv/` |
+| 9492, 7471, 7308, 4203 | link attributes per application (ASLA), delay, extended admin groups, SRLG; with 3630's admin group and TE metric | `core/extended.rb`, `core/opaque_detail.rb`, `dissect.rb` |
 | 4915 | multi-topology metrics | `ie/`, `lsa/external.rb` |
 | 1071 | the packet checksum | `core/wire.rb`, `core/auth.rb` |
 
@@ -479,7 +480,13 @@ routescope #319): #328, #330, #334, #395, #397, #399, and #401, which
 runs `ospf-sr-frr` in its CI's lane a. Left open: TI-LFA in ospfd (step
 6, a spec of its own) and the two-area lab for inter-area SIDs (open
 question 7). P9, flex-algo in OSPF, is specified in
-`docs/design/flex-algo.md` (approved 2026-12-01, #82), and not built.
+`docs/design/flex-algo.md` (approved 2026-12-01, #82, #83), and being built (below).
+
+### Flex-algo in OSPF, P9
+
+The build follows `docs/design/flex-algo.md`, "Pull requests". Step 1,
+the link attributes' codec (ASLA and its six sub-TLVs, the detail, the
+dissector's keys), is in its pull request; steps 2 to 8 are not started.
 
 ### TI-LFA in ospfd, P3 for OSPF
 

@@ -224,6 +224,40 @@ class TestDissect < Test::Unit::TestCase
     assert_equal %w[B V L], lan.children.find { _1.name == 'flags' }.children.select { _1.show == '1' }.map(&:name)
   end
 
+  # The link attributes (docs/design/flex-algo.md, PR 1): an ASLA for X
+  # with the six attributes, an ASLA with 3-octet masks, a TE metric of 2
+  # octets, and an admin group outside ASLA. Each keyed, every byte owned.
+  def test_link_attributes_nested_with_keys
+    xl = Core::ExtendedLink
+    asla = xl::Asla.new(applications: %w[X], udabm: [0], subs: [
+                          xl::Srlg.new(srlgs: [10, 20]), xl::LinkDelay.new(flags: 0x80, delay: 5000),
+                          xl::MinMaxLinkDelay.new(min: 1000, max: 3000), xl::AdminGroup.new(groups: [0, 5]),
+                          xl::ExtendedAdminGroup.new(groups: [0, 32]), xl::TeMetric.new(metric: 100)
+                        ])
+    odd = xl::Asla.new(sabm_length: 3, subs: [xl::TeMetric.new(value: '0064')])
+    link = xl::Link.new(link_type: 1, link_id: '10.255.0.2', link_data: '10.0.12.1',
+                        subs: [asla, odd, xl::AdminGroup.new(groups: [1])])
+    lsa = Core::Lsa.build(type: 10, ls_id: '8.0.0.1', advr: '2.2.2.2', seq: 1, options: 0x42,
+                          body: xl::Body.new(tlvs: [link]).encode)
+    d = Dissect.frame(frame(encode(W::LinkStateUpdate.new(lsas: [lsa]))))
+    assert_equal [], d.errors
+    assert_every_byte_owned(d)
+    k = keyed(d.fields)
+    assert_equal %w[extended-link asla srlg link-delay min-max-link-delay admin-group extended-admin-group te-metric
+                    asla te-metric admin-group], k.map(&:key)
+    by = ->(key) { k.select { _1.key == key }.map(&:show) }
+    assert_equal ['X', 'any application'], by['asla']
+    assert_equal ['srlg 10 20'], by['srlg']
+    assert_equal ['delay 5000 us'], by['link-delay']
+    assert_equal ['min 1000 max 3000 us'], by['min-max-link-delay']
+    assert_equal ['groups 0 5', 'groups 1'], by['admin-group']
+    assert_equal ['groups 0 32'], by['extended-admin-group']
+    assert_equal ['metric 100', nil], by['te-metric']
+    sabm = k.find { _1.key == 'asla' }.children.find { _1.name == 'SABM' }
+    assert_equal [['X'], 0x10], [sabm.children.select { _1.show == '1' }.map(&:name), sabm.children.find { _1.name == 'X' }.mask]
+    assert_equal ['A'], k.find { _1.key == 'link-delay' }.children.find { _1.name == 'flags' }.children.select { _1.show == '1' }.map(&:name)
+  end
+
   # An unknown opaque type stays hex; a TLV past its LSA's end says so and
   # still leaves no byte without a field.
   def test_opaque_unknown_and_cut
