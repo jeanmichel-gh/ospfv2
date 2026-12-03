@@ -470,7 +470,7 @@ them. The build order:
 | 3 | Extended prefix and link LSAs (RFC 7684) | Done, #71: codec and reading; origination is step 4's |
 | 4 | SR-MPLS (RFC 8665): SIDs, the label table, label routes by netlink | Done: configuration and origination (#72), `show.database` detail for opaque LSAs (#73), calculation and API (#74), forwarding (#75) |
 | 5 | The simulator sends SR LSAs | Done, #76 |
-| 6 | TI-LFA | Its own spec, later |
+| 6 | TI-LFA | Its own spec, `docs/design/ti-lfa.md`, a draft for the owner's approval |
 | 8 | The labs: `ospf-sr` (main), `ospf-sr-frr` (interop), `test/lab/sr_test.sh` and CI's `sr` job | Done, #77; the kernel label test in the `sr` job, #79 |
 
 The dissector's RI and extended LSA TLVs, each with its `key`, are #80
@@ -480,6 +480,15 @@ runs `ospf-sr-frr` in its CI's lane a. Left open: TI-LFA in ospfd (step
 6, a spec of its own) and the two-area lab for inter-area SIDs (open
 question 7). P9, flex-algo in OSPF, is specified in
 `docs/design/flex-algo.md` (approved 2026-12-01, #82), and not built.
+
+### TI-LFA in ospfd, P3 for OSPF
+
+Drafted in `docs/design/ti-lfa.md` (2026-12-03), for the owner's
+approval; not started. It ports isisd's graph and computation, reads
+OSPF's areas, network vertices and extended link Adj-SIDs, and installs
+IP backups in the kernel as isisd does. It holds flex-algo's step 10,
+TI-LFA per algorithm. FRR 10.7.1's ospfd, measured there, gives repair
+stacks that do not forward and crashes as a PLR on a broadcast link.
 
 ### Noted for later, from the owner, 2026-11-13
 
