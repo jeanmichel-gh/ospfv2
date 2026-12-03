@@ -1,7 +1,8 @@
 # Flexible algorithm in ospfd
 
-Status: draft, for the owner's approval. No code is written until it is
-approved. The questions at the end each carry a recommended answer.
+Status: approved by the owner, 2026-12-01, with the recommended answer
+to each of the ten questions. They are in "Decisions", at the end. No
+question stays open. Not built yet.
 
 This is P9 in routescope's `docs/protocol-coverage.md`, in OSPF:
 "Application-specific link attributes, then the Flexible Algorithm
@@ -391,13 +392,13 @@ New classes, each built four ways, with `encode`, `parse`, `to_hash`,
 
 ### Configuration
 
-Junos style, as the rest of ospfd. The draft's leaves are below. Junos
+Junos style, as the rest of ospfd. The leaves are below. Junos
 has flex-algorithm statements, but its documentation could not be read
 on 2026-12-01: juniper.net's routing-options pages redirect to
 networkingdocs.hpe.com, which answered 404. As sr-ospf.md did for
 `source-packet-routing`, the leaves are checked against Juniper's pages
-before the schema is written, and the differences go to the owner
-(question 3).
+before the schema is written: Junos's leaves where its pages confirm
+them, ospfd's own where Junos has none (decision 3).
 
 ```
 set protocols ospf admin-groups red 1
@@ -442,7 +443,7 @@ set protocols ospf area 0.0.0.0 interface eth1 srlg 10
   SRGB.
 
 A commit can change all of it while ospfd runs, so no `policy.*` method
-is needed (question 4). isisd needed `policy.flex_algo` and
+is needed (decision 4). isisd needed `policy.flex_algo` and
 `link.attributes` because its configuration is a file.
 
 ### Origination
@@ -457,7 +458,7 @@ is needed (question 4). isisd needed `policy.flex_algo` and
   the Adj-SIDs, the ASLA, or both. On a transit link, the attributes go
   on the router's link to the network, the one the router-LSA has.
 - **FAD.** One FAD TLV per `definition`, in ospfd's RI LSA in each area,
-  after SR-Algorithm. Area scope only (question 6).
+  after SR-Algorithm. Area scope only (decision 6).
 - **Participation.** SR-Algorithm lists 0, then, in each area, each N
   that is configured, not `no-participate`, and whose winning FAD in
   that area ospfd supports. An N stops being listed when its winner
@@ -599,8 +600,8 @@ together, as isisd's step 6 shows how. This spec keeps room for it:
 - ospfd's Adj-SIDs keep B clear, so they stay "unprotected Adj-SIDs of
   the regular SPF" for a later repair list.
 
-Question 7 asks the owner whether TI-LFA per algorithm waits for that
-spec (recommended) or should hold this one back.
+The owner chose that TI-LFA per algorithm waits for that spec
+(decision 7).
 
 ### API and CLI
 
@@ -869,7 +870,7 @@ One topic each, in ospfv2, in this order:
 6. **The simulator.** The topology keys, FADs and ASLA from simulated
    routers, the behaviours, `/api/fault`'s new entries.
 7. **FRR as a bystander**, in namespaces, and the catalog's entries
-   against FRR, written down (question 8).
+   against FRR, written down (decision 8).
 8. **The lab** `ospf-flexalgo`, `test/lab/flexalgo_test.sh`, CI.
 
 Then routescope's spec for OSPF rows, and its pull requests.
@@ -885,53 +886,45 @@ Later, each after the lab:
 
 - TI-LFA, in ospfd's own spec (above).
 - The M flag and inter-area flex-algo, until step 9.
-- AS-scoped FAD origination (question 6).
+- AS-scoped FAD origination (decision 6).
 - RFC 9843's bandwidth metric and constraints.
 - Measured delay: the delay is configured.
 - Steering IP traffic into an algorithm (BGP color, SR policy).
 - RFC 3630 TE LSAs, sent or read, and RSVP-TE.
 - Multi-topology, and OSPFv3.
 
-## Questions for the owner
+## Decisions
 
-Each with the recommended answer.
+The owner's answers, 2026-12-01: the recommended answer to each of the
+draft's ten questions.
 
 1. **Interop with no released peer.** FRR 10.2.1 and 10.7.1, and SR
-   Linux 26.3.1, have no OSPF flex-algo (measured above). Test with ospfd against ospfd, the
-   simulator, the fault catalog, isis's topology cases, and FRR as a
-   bystander, and add a peer when a released one appears? *Recommended:
-   yes.*
-2. **The simulator sends FADs.** *Recommended: yes*, step 6, with
-   isis4r-sim's three behaviours.
-3. **Configuration leaves.** Junos's flex-algorithm pages could not be
-   read today. Keep the draft's leaves under `protocols ospf`, and move
-   any to Junos's own hierarchy (`routing-options`, `protocols mpls
-   admin-groups`) once its pages are read in PR 2 and 4, as sr-ospf.md
-   did? *Recommended: yes; Junos's leaves where its pages confirm them,
-   ospfd's own where Junos has none, documented so.*
-4. **No `policy.flex_algo` or `link.attributes`.** A commit changes
-   both while ospfd runs. *Recommended: none; the configuration is the
-   one way, as for everything else in ospfd.*
-5. **The M flag later.** Flex-algo inside one area first, and ospfd
-   stops taking part in a FAD with M until step 9, as isisd? 
-   *Recommended: yes* (isis decision 2).
-6. **AS-scoped FADs.** Read FADs in AS-scoped RI LSAs from a reachable
-   originator, but send area-scoped only? *Recommended: yes.* Section
-   5.2 makes AS scope a "SHOULD NOT" without local policy, and reading
-   them costs one more database.
-7. **TI-LFA per algorithm.** ospfd has no TI-LFA. Leave it to ospfd's
-   TI-LFA spec, which then covers every algorithm, and build flex-algo
-   without it? *Recommended: yes.* The other choice, holding flex-algo
-   until TI-LFA exists, delays both, and RFC 9855 makes it a "MAY".
-8. **The fault matrix.** ospfv2 has none yet (protocol-conventions,
-   item 3). Start `docs/fault-matrix.md` with the flex-algo group in PR
-   7, FRR's answers recorded? FRR reads none of these TLVs, so its
-   column mostly says "flooded, unread". *Recommended: record FRR's
-   answers in the PR's test and in this spec, and leave the generated
-   document to protocol-conventions' item, with the SR entries.*
-9. **The lab's FRR node.** f1 on algorithm 0's path, pruned from both
-   flex-algorithms, so it shows an OSPF router of another make routed
-   around? *Recommended: yes*, on FRR 10.2.1, the labs' pin.
-10. **Prefix-SIDs beyond the Node-SID.** Per-algorithm SIDs on the
-    router ID's /32 only, as algorithm 0 today? *Recommended: yes*;
-    per-prefix SIDs are a later change for every algorithm at once.
+   Linux 26.3.1, have no OSPF flex-algo (measured above). ospfd is
+   tested against ospfd, the simulator, the fault catalog, isis's
+   topology cases, and FRR as a bystander. A released peer joins when
+   one runs OSPF flex-algo.
+2. **The simulator sends FADs**, in step 6, with isis4r-sim's three
+   behaviours.
+3. **Configuration leaves.** Junos's leaves where Juniper's pages
+   confirm them, read in PRs 2 and 4, as sr-ospf.md did; ospfd's own,
+   under `protocols ospf`, where Junos has none, documented so.
+4. **No `policy.flex_algo` or `link.attributes`.** A commit changes the
+   definitions and the link attributes while ospfd runs. The
+   configuration is the one way, as for everything else in ospfd.
+5. **The M flag later.** Flex-algo stays inside one area until step 9,
+   and until then ospfd stops taking part in a FAD with M set, as isisd
+   did (isis decision 2).
+6. **AS-scoped FADs are read, not sent.** ospfd reads FADs in AS-scoped
+   RI LSAs from a reachable originator, and sends its own in area-scoped
+   ones only. Section 5.2 makes AS scope a "SHOULD NOT" without local
+   policy.
+7. **TI-LFA per algorithm waits** for ospfd's TI-LFA spec, which covers
+   every algorithm. Flex-algo is built without it. RFC 9855 section 8
+   makes it a "MAY".
+8. **No fault matrix document yet.** PR 7 records FRR's answers in its
+   test and in this spec. The generated `docs/fault-matrix.md` stays
+   protocol-conventions' item, with the SR entries.
+9. **The lab's FRR node**, f1, sits on algorithm 0's path, pruned from
+   both flex-algorithms, on FRR 10.2.1, the labs' pin.
+10. **Per-algorithm SIDs on the router ID's /32 only**, as algorithm 0
+    today. Per-prefix SIDs come later, for every algorithm at once.
