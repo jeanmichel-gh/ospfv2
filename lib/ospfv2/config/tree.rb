@@ -118,6 +118,12 @@ module OSPFv2
             extra!(words, i + 4)
             (data[child.name] ||= {})[key] = v
             return self
+          when :map
+            key = value(child, child.type, words[i + 1], path)
+            v = value(child, child.sub, words[i + 2], path + [key])
+            extra!(words, i + 3)
+            (data[child.name] ||= {})[key] = v
+            return self
           end
         end
       end
@@ -174,9 +180,17 @@ module OSPFv2
             end
             data.delete(child.name)
             break
-          when :keyed_leaf
+          when :keyed_leaf, :map
             if i + 1 == words.size
               data.delete(child.name)
+            elsif child.kind == :map
+              # "delete ... admin-groups red" or "... admin-groups red 1".
+              extra!(words, i + 3)
+              key = child.type.call(words[i + 1])
+              raise Error, 'statement not found' unless data[child.name].key?(key)
+              raise Error, 'statement not found' if words[i + 2] && data[child.name][key] != child.sub.call(words[i + 2])
+              data[child.name].delete(key)
+              data.delete(child.name) if data[child.name].empty?
             else
               # "delete ... md5 1" or "delete ... md5 1 key <secret>".
               extra!(words, i + 4)
@@ -308,6 +322,7 @@ module OSPFv2
           when :flag then out << "set #{(path + [c.name]).join(' ')}"
           when :keyed_leaf
             v.each { |k, s| out << "set #{(path + [c.name, k, c.sub[0], shown(c, s, hide)]).join(' ')}" }
+          when :map then v.each { |k, s| out << "set #{(path + [c.name, Tree.quote(k), Tree.quote(s)]).join(' ')}" }
           end
         end
       end
@@ -323,6 +338,7 @@ module OSPFv2
           when :flag then out << "#{pad}#{c.name};"
           when :keyed_leaf
             v.each { |k, s| out << "#{pad}#{c.name} #{k} #{c.sub[0]} #{shown(c, s, hide)};#{secret_note(c, hide)}" }
+          when :map then v.each { |k, s| out << "#{pad}#{c.name} #{Tree.quote(k)} #{Tree.quote(s)};" }
           end
         end
       end

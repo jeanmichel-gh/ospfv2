@@ -300,6 +300,10 @@ module OSPFv2
             return [[hint(child.type), 'Key id']] if rest.zero?
             return [[child.sub[0], 'Secret for this key']] if rest == 1
             return rest == 2 ? [[hint(child.sub[1]), 'Secret']] : [['<cr>', '']]
+          when :map
+            rest = words.size - i - 1
+            return [[hint(child.type), "#{child.help} name"]] if rest.zero?
+            return rest == 1 ? [[hint(child.sub), 'Value']] : [['<cr>', '']]
           end
         end
         kids = node.children.values

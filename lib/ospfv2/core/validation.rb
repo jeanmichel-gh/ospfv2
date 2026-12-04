@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative 'addr'
+require_relative 'link_attributes'
 
 module OSPFv2
   # What ospfd finds wrong in what it receives, each with the RFC text
@@ -27,13 +28,17 @@ module OSPFv2
   #   :ignore_router the router is left out of SR.
   #   :use_first     the first of several is used, the rest ignored.
   #   :use           the value is used as it is.
+  #   :ignore_subtlv    that ASLA sub-TLV, or that link attribute, is not read.
+  #   :ignore_attribute that attribute is not used for flex-algo, from any sub-TLV.
+  #   :use_ag           the Admin Group gives groups 0 to 31, the EAG the rest.
   module Validation
     POLICIES = %i[rfc strict lenient].freeze
     # :rfc2328 rules are the receive path's checks on packets this spec
-    # touches; :opaque and :sr rules each have an entry in OSPFv2::Fault.
-    # :labels rules are found by the label calculation (Core::SrLabels),
-    # across LSAs, so no one LSA of the catalog makes them.
-    GROUPS = %i[rfc2328 opaque sr labels].freeze
+    # touches; :opaque, :sr and :flex_algo rules each have an entry in
+    # OSPFv2::Fault. :labels rules are found by the label calculation
+    # (Core::SrLabels), across LSAs, so no one LSA of the catalog makes
+    # them.
+    GROUPS = %i[rfc2328 opaque sr labels flex_algo].freeze
 
     Rule = Struct.new(:name, :group, :clause, :description, :actions, keyword_init: true)
 
@@ -162,6 +167,34 @@ module OSPFv2
                        'to assign the same incoming label to more than one SR FEC"',
                description: 'one index on two prefixes',
                actions: always(:drop_both)),
+      # ---- Link attributes for flex-algo (RFC 9492, RFC 7308), on the
+      # extended link LSA (docs/design/flex-algo.md, "Validation on
+      # receive"). Core::LinkAttributes acts on them.
+      # The RFC gives no reading of other lengths, so no policy uses it.
+      Rule.new(name: :asla_mask_length, group: :flex_algo,
+               clause: 'RFC 9492 section 5: "If the SABM or UDABM Length is other than 0, 4, or 8, the ASLA ' \
+                       'sub-TLV MUST be ignored by the receiver"',
+               description: 'an ASLA sub-TLV with a SABM or UDABM length other than 0, 4 or 8',
+               actions: always(:ignore_subtlv)),
+      Rule.new(name: :asla_attribute_twice, group: :flex_algo,
+               clause: 'RFC 9492 section 5: "If the same attribute is advertised in more than one ASLA sub-TLV ' \
+                       'with the application listed in the Application Identifier Bit Masks, the application SHOULD ' \
+                       'use the first instance of advertisement and ignore any subsequent advertisements of that ' \
+                       'attribute"',
+               description: 'one link attribute twice for one application, or twice with zero-length masks',
+               actions: { rfc: :use_first, strict: :ignore_attribute, lenient: :use_first }),
+      # Flex-algo reads ASLA only (RFC 9350 section 12), so no policy uses it.
+      Rule.new(name: :link_attribute_outside_asla, group: :flex_algo,
+               clause: 'RFC 9492 section 5: the link attributes it lists "MUST use the ASLA sub-TLV if advertised ' \
+                       'in the OSPFv2 Extended Link TLV"',
+               description: 'a link attribute sent directly under the Extended Link TLV, not in an ASLA sub-TLV',
+               actions: always(:ignore_subtlv)),
+      Rule.new(name: :admin_group_mismatch, group: :flex_algo,
+               clause: 'RFC 7308 section 2.3.1: "the first 32 bits of the EAG MUST be identical to the advertised ' \
+                       'AG"; the receiver uses the AG for bits 0-31 and "SHOULD report this mismatch to the operator"',
+               description: 'an Admin Group and an Extended Admin Group that differ in groups 0 to 31',
+               actions: { rfc: :use_ag, strict: :ignore_attribute, lenient: :use_ag }),
+
       # The rest of the LSA cannot be read, so no policy uses it.
       Rule.new(name: :tlv_overrun, group: :sr,
                clause: 'RFC 8665 section 9: "if the length is invalid, the LSA in which it is advertised is ' \
@@ -208,8 +241,9 @@ module OSPFv2
         found + twice(body, subject, :prefix_tlv_twice) { |v| v.byteslice(1, 1) + v.byteslice(4, 4).to_s } +
           multiple_sids(body, subject)
       when OPAQUE_EXT_LINK
-        extended(body, subject, 1, 12) { |sub| adj_sid(sub, subject) } +
-          twice(body, subject, :link_tlv_twice) { |_| :link }
+        found = extended(body, subject, 1, 12) { |sub| adj_sid(sub, subject) }
+        found + twice(body, subject, :link_tlv_twice) { |_| :link } +
+          (found.any? { _1.name == :tlv_overrun } ? [] : link_attributes(body, subject))
       else []
       end
     end
@@ -312,6 +346,62 @@ module OSPFv2
           finding(:prefix_sid_multiple, subject, "#{n} Prefix-SIDs for MT-ID #{mt}, algorithm #{algo}")
         end
       end
+    end
+
+    # ---- link attributes (RFC 9492 section 5, RFC 7308 section 2.3.1)
+
+    XL = Core::ExtendedLink
+    # The link attributes RFC 9492 section 5 lists, by their sub-TLV
+    # numbers (section 14.1): 11 to 20, and 22.
+    ASLA_ATTRIBUTES = ((11..20).to_a + [22]).freeze
+
+    # The findings on each Extended Link TLV's link attributes.
+    def link_attributes(body, subject)
+      links = XL::Body.new(body).links
+      links.flat_map do |link|
+        where = "#{subject} link #{Core::Addr.to_s(link.link_id)} data #{Core::Addr.to_s(link.link_data)}"
+        found = link.aslas.filter_map do |a|
+          next unless a.short || !Core::LinkAttributes::MASK_LENGTHS.include?(a.sabm_length) ||
+                      !Core::LinkAttributes::MASK_LENGTHS.include?(a.udabm_length)
+          finding(:asla_mask_length, where, "ASLA with SABM length #{a.sabm_length}, UDABM length #{a.udabm_length}")
+        end
+        outside = link.subs.map(&:type).select { ASLA_ATTRIBUTES.include?(_1) }
+        unless outside.empty?
+          found << finding(:link_attribute_outside_asla, where, "sub-TLV #{outside.uniq.join(', ')} outside ASLA")
+        end
+        found + attribute_twice(link, where) + admin_groups(link, where)
+      end
+    rescue Core::Tlv::Error
+      []
+    end
+
+    # One attribute twice for one application: each standard bit, each
+    # user-defined bit, and the zero-length masks.
+    def attribute_twice(link, where)
+      seen = Hash.new { |h, k| h[k] = [] }
+      Core::LinkAttributes.usable(link).each do |a|
+        apps = a.applications + a.udabm_bits.map { "user-defined bit #{_1}" }
+        apps = ['zero-length masks'] if Core::LinkAttributes.zero_length?(a)
+        apps.each { |app| seen[app].concat(a.subs.map(&:type)) }
+      end
+      seen.flat_map do |app, types|
+        types.tally.select { |_, n| n > 1 }.map do |type, n|
+          finding(:asla_attribute_twice, where, "sub-TLV #{type} #{n} times for #{app}")
+        end
+      end
+    end
+
+    # The Admin Group and the EAG flex-algo reads, when both are there
+    # and differ in groups 0 to 31.
+    def admin_groups(link, where)
+      ag = Core::LinkAttributes.candidates(link, XL::AdminGroup).first
+      eag = Core::LinkAttributes.candidates(link, XL::ExtendedAdminGroup).first
+      return [] unless ag && eag
+      low = eag.groups.select { _1 < 32 }
+      return [] if ag.groups == low
+      show = ->(g) { g.empty? ? 'none' : g.join(', ') }
+      [finding(:admin_group_mismatch, where,
+               "Admin Group #{show.(ag.groups)}, EAG #{show.(low)} in 0 to 31; the Admin Group is used")]
     end
 
     # RFC 8665 section 5: V and L both clear (an index) or both set (a label).

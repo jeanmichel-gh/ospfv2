@@ -66,6 +66,25 @@ class TestConfigTree < Test::Unit::TestCase
     end
   end
 
+  # A map: a word, a name and its value, many (admin-groups red 1).
+  def test_a_map
+    t = Tree.new
+    t.set('protocols ospf admin-groups red 1')
+    t.set('protocols ospf admin-groups blue 40')
+    t.set('protocols ospf admin-groups red 2')
+    assert_equal({ 'red' => 2, 'blue' => 40 }, t.data.dig('protocols', 'ospf', 'admin-groups'))
+    assert_equal ['set protocols ospf admin-groups red 2', 'set protocols ospf admin-groups blue 40'], t.to_set
+    assert_include t.to_curly, '        admin-groups red 2;'
+    assert_raise_message(/value 1024 is not within range/) { t.set('protocols ospf admin-groups red 1024') }
+    assert_raise_message(/unexpected 'x' at the end/) { t.set('protocols ospf admin-groups red 1 x') }
+    assert_raise_message(/missing <0..1023> after 'protocols ospf admin-groups red'/) { t.set('protocols ospf admin-groups red') }
+    assert_raise_message(/statement not found/) { t.delete('protocols ospf admin-groups red 1') }
+    t.delete('protocols ospf admin-groups red 2')
+    t.delete('protocols ospf admin-groups blue')
+    assert_equal [], t.to_set
+    assert_equal t, Tree.parse(t.to_set.join("\n"))
+  end
+
   def test_a_failed_set_changes_nothing
     t = Tree.new
     assert_raise(Error) { t.set('protocols ospf area 0 interface eth2 hello-interval 0') }

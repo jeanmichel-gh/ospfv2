@@ -44,12 +44,38 @@ class TestConfigModel < Test::Unit::TestCase
 
   def test_source_packet_routing
     assert_nil model.sr
-    assert_equal({ srgb: [16_000, 8_000], srlb: [15_000, 1_000], index: nil, no_adj_sid: [], explicit_null: false },
-                 model("#{SPR} srgb start-label 16000").sr, 'the defaults')
+    assert_equal({ srgb: [16_000, 8_000], srlb: [15_000, 1_000], index: nil, no_adj_sid: [], explicit_null: false,
+                   link_attributes: {} }, model("#{SPR} srgb start-label 16000").sr, 'the defaults')
     m = model("#{SPR} srgb start-label 17000", "#{SPR} srgb index-range 4000", "#{SPR} srlb start-label 14000",
               "#{SPR} node-segment ipv4-index 3", 'set protocols ospf area 0 interface eth1 no-adjacency-sid',
               'set protocols ospf area 0 interface eth2', "#{SPR} explicit-null")
-    assert_equal({ srgb: [17_000, 4_000], srlb: [14_000, 1_000], index: 3, no_adj_sid: ['eth1'], explicit_null: true }, m.sr)
+    assert_equal({ srgb: [17_000, 4_000], srlb: [14_000, 1_000], index: 3, no_adj_sid: ['eth1'], explicit_null: true,
+                   link_attributes: {} }, m.sr)
+  end
+
+  # docs/design/flex-algo.md, "Configuration": the interface's link
+  # attributes, colors by bit from admin-groups.
+  def test_link_attributes
+    i = 'set protocols ospf area 0 interface eth1'
+    m = model(SPR, 'set protocols ospf admin-groups red 1', 'set protocols ospf admin-groups blue 40',
+              "#{i} admin-group blue", "#{i} admin-group red", "#{i} delay-metric 5000", "#{i} te-metric 100",
+              "#{i} srlg 10", "#{i} srlg 5", 'set protocols ospf area 0 interface eth2 te-metric 3')
+    assert_equal({ 'eth1' => { affinity: [1, 40], delay: 5000, te_metric: 100, srlg: [5, 10] }, 'eth2' => { te_metric: 3 } },
+                 m.sr[:link_attributes])
+    m = model(SPR, "#{i} passive", "#{i} te-metric 7")
+    assert_equal({}, m.sr[:link_attributes])
+    assert_match(/interface eth1: passive, so te-metric describe no link/, m.warnings.join("\n"))
+  end
+
+  def test_link_attributes_refused
+    base = ['set routing-options router-id 1.1.1.1', 'set protocols ospf area 0 interface eth1']
+    i = 'set protocols ospf area 0 interface eth1'
+    assert_match(/interface eth1: admin-group green is not defined under protocols ospf admin-groups/,
+                 errors(*base, SPR, "#{i} admin-group green").join("\n"))
+    assert_match(/interface eth1: admin-group, delay-metric, te-metric and srlg .* need source-packet-routing/,
+                 errors(*base, "#{i} te-metric 5").join("\n"))
+    assert_equal({}, model(*base, 'set protocols ospf admin-groups red 1').interfaces['eth1'].slice(:affinity),
+                 'names alone need no SR')
   end
 
   def test_source_packet_routing_refused

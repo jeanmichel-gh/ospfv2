@@ -75,8 +75,10 @@ core/                the router. instance.rb is one router; interface,
                      the RFC text and each receive policy's action;
                      tlv.rb, opaque LSAs' TLVs (a registry, Unknown
                      kept), router_information.rb the RI LSA's,
-                     extended.rb the extended prefix and link LSAs'
-fault.rb             OSPFv2::Fault: opaque and SR LSAs wrong on purpose,
+                     extended.rb the extended prefix and link LSAs';
+                     link_attributes.rb, a link's attributes for
+                     flex-algo, read from its ASLA
+fault.rb             OSPFv2::Fault: opaque, SR and flex-algo LSAs wrong on purpose,
                      one per Validation rule; the simulator floods them
 fib.rb, fib/         routes into the kernel: Manager decides, a backend
                      installs. netlink.rb on Linux, memory.rb in tests
@@ -484,9 +486,13 @@ question 7). P9, flex-algo in OSPF, is specified in
 
 ### Flex-algo in OSPF, P9
 
-The build follows `docs/design/flex-algo.md`, "Pull requests". Step 1,
-the link attributes' codec (ASLA and its six sub-TLVs, the detail, the
-dissector's keys), is in its pull request; steps 2 to 8 are not started.
+The build follows `docs/design/flex-algo.md`, "Pull requests".
+
+| Step | What | Status |
+| --- | --- | --- |
+| 1 | Link attributes, codec: ASLA and its six sub-TLVs, the detail, the dissector's keys | Done, #84 |
+| 2 | Link attributes, origination and reading: the interface leaves and `admin-groups`, `LinkAttributes`, `show.topology`, the ASLA findings and fault entries | In its pull request |
+| 3 to 8 | FAD and FAPM, selection, calculation, the simulator, FRR, the lab | Not started |
 
 ### TI-LFA in ospfd, P3 for OSPF
 

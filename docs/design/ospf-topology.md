@@ -98,6 +98,10 @@ required. Run on the event loop, as every view.
       address is the link's ID. A transit link with no Network-LSA for
       it has no neighbor, as SPF has none;
     - virtual links are left out (RFC 9552 5.7: out of its scope).
+    - each link gains its attributes for flex-algo, those its router
+      sends in its extended link LSA: `affinity`, `te_metric`, `delay`
+      (`min`, `max`, `average`) and `srlg` (added by flex-algo.md, step
+      2). The router gains `link_findings` when it has any.
   - `prefixes`:
     - each stub link, as `intra`;
     - each Type 3 summary-LSA it originated in this area, as `inter`;

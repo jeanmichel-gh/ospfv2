@@ -46,7 +46,20 @@ module OSPFv2
       [:prefix_sid_multiple, :prefix_sid_multiple, 'an extended prefix LSA with two Prefix-SIDs for algorithm 0',
        ->(c) { [10, opaque_id(EXT_PREFIX, 1), Fault.extended_prefix(c, sids: 2)] }],
       [:tlv_overrun, :tlv_overrun, 'an extended prefix LSA whose Prefix-SID sub-TLV runs 4 octets past its TLV',
-       ->(c) { [10, opaque_id(EXT_PREFIX, 1), Fault.extended_prefix(c, overrun: 4)] }]
+       ->(c) { [10, opaque_id(EXT_PREFIX, 1), Fault.extended_prefix(c, overrun: 4)] }],
+      # Link attributes for flex-algo (docs/design/flex-algo.md, "The
+      # fault catalog"): each on the extended link LSA's link, beside its
+      # Adj-SID.
+      [:asla_mask_length, :asla_mask_length, 'an extended link LSA whose ASLA sub-TLV has a SABM of 3 octets',
+       ->(c) { [10, opaque_id(EXT_LINK, 1), Fault.extended_link(c, subs: asla([te_metric(10)], sabm: "\x10\0\0"))] }],
+      [:asla_attribute_twice, :asla_attribute_twice, 'an extended link LSA with the TE metric in two ASLA sub-TLVs for X',
+       ->(c) { [10, opaque_id(EXT_LINK, 1), Fault.extended_link(c, subs: asla([te_metric(10)]) + asla([te_metric(20)]))] }],
+      [:link_attribute_outside_asla, :link_attribute_outside_asla,
+       'an extended link LSA with a TE metric directly under its Extended Link TLV',
+       ->(c) { [10, opaque_id(EXT_LINK, 1), Fault.extended_link(c, subs: te_metric(10))] }],
+      [:admin_group_mismatch, :admin_group_mismatch,
+       'an extended link LSA whose ASLA for X has Admin Group 1 and an EAG of group 2',
+       ->(c) { [10, opaque_id(EXT_LINK, 1), Fault.extended_link(c, subs: asla([tlv(19, [2].pack('N')), tlv(20, [4].pack('N'))]))] }]
     ].freeze
 
     V_FLAG = Validation::V_FLAG
@@ -122,10 +135,20 @@ module OSPFv2
 
     # An extended link body (RFC 7684 section 3.1): a point-to-point link
     # to +link_id+, with an Adj-SID (RFC 8665 section 6.1), V and L set,
-    # a label from the SRLB.
-    def extended_link(c, link_id: '10.255.0.7', data: '10.0.0.1', flags: 0x60)
+    # a label from the SRLB, then +subs+.
+    def extended_link(c, link_id: '10.255.0.7', data: '10.0.0.1', flags: 0x60, subs: '')
       adj = tlv(2, [flags, 0, 0, 0].pack('C4') + three(c[:srlb][0]))
-      tlv(1, [1, 0, 0, 0].pack('C4') + [Core::Addr.to_i(link_id), Core::Addr.to_i(data)].pack('NN') + adj)
+      tlv(1, [1, 0, 0, 0].pack('C4') + [Core::Addr.to_i(link_id), Core::Addr.to_i(data)].pack('NN') + adj + subs.b)
     end
+
+    # An ASLA sub-TLV (RFC 9492 section 5): the SABM, X alone by default
+    # (RFC 9350 section 12, bit 3), no UDABM, then +attributes+.
+    def asla(attributes, sabm: "\x10\0\0\0")
+      sabm = sabm.b
+      tlv(10, [sabm.bytesize, 0, 0].pack('CCn') + sabm + attributes.join.b)
+    end
+
+    # TE Metric (RFC 3630 section 2.5.5; RFC 9492 section 6.4).
+    def te_metric(metric) = tlv(22, [metric].pack('N'))
   end
 end

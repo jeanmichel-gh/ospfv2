@@ -153,7 +153,10 @@ module OSPFv2
       #   adjacency: on point-to-point, an Adj-SID per full neighbor
       #   (7.4.1); on a transit link, an Adj-SID to the DR and a LAN
       #   Adj-SID for each other full neighbor (7.4.2). V and L set, a
-      #   label from the SRLB, B and P clear.
+      #   label from the SRLB, B and P clear;
+      # - on the same links, an ASLA sub-TLV with the interface's link
+      #   attributes, when it has any, with or without Adj-SIDs
+      #   (docs/design/flex-algo.md, "Origination").
       def sr_specs
         sr = @instance.segment_routing
         return {} unless sr && @instance.opaque?
@@ -170,16 +173,21 @@ module OSPFv2
         live_labels = []
         live_links = []
         @interfaces.each do |iface|
-          next unless iface.up? && !iface.passive? && !iface.virtual? && !Array(sr[:no_adj_sid]).include?(iface.name)
+          next unless iface.up? && !iface.passive? && !iface.virtual?
+          adj = !Array(sr[:no_adj_sid]).include?(iface.name)
+          asla = self.class.asla(sr.dig(:link_attributes, iface.name))
+          next unless adj || asla
           sr_links(iface).each do |key, subs|
             live_links << key
             oid = @instance.link_oid(self, key)
+            subs = adj ? subs : []
             subs = subs.filter_map do |kind, n|
               label = @instance.adj_label(iface, n) or next
               live_labels << [iface.name, n.router_id]
               fields = { flags: ExtendedLink::AdjSid::V | ExtendedLink::AdjSid::L, weight: 0, sid: label }
               kind == :lan ? ExtendedLink::LanAdjSid.new(**fields, neighbor: Addr.to_s(n.router_id)) : ExtendedLink::AdjSid.new(**fields)
             end
+            subs << asla if asla
             next if subs.empty?
             type, id, data = key
             link = ExtendedLink::Link.new(link_type: type, link_id: Addr.to_s(id), link_data: Addr.to_s(data), subs: subs)
@@ -199,6 +207,26 @@ module OSPFv2
         @instance.release_prefix_oids(self, inter.keys)
         @instance.schedule_labels
         specs
+      end
+
+      # The ASLA sub-TLV (RFC 9492 section 5) for an interface's link
+      # attributes, or nil for none: a 4-octet SABM with X alone (RFC 9350
+      # section 12), no UDABM. The affinity goes as an EAG, as isisd sends
+      # it; the delay as min and max, both the same, and as the average.
+      # Sub-TLVs in type order. No Admin Group and no RFC 3630 TE LSA
+      # (RFC 9492 section 12.1).
+      def self.asla(attrs)
+        return nil if attrs.nil? || attrs.empty?
+        xl = ExtendedLink
+        subs = []
+        subs << xl::Srlg.new(srlgs: attrs[:srlg]) if attrs[:srlg]
+        if attrs[:delay]
+          subs << xl::LinkDelay.new(delay: attrs[:delay])
+          subs << xl::MinMaxLinkDelay.new(min: attrs[:delay], max: attrs[:delay])
+        end
+        subs << xl::ExtendedAdminGroup.new(groups: attrs[:affinity]) if attrs[:affinity]
+        subs << xl::TeMetric.new(metric: attrs[:te_metric]) if attrs[:te_metric]
+        xl::Asla.new(applications: %w[X], subs: subs)
       end
 
       private
