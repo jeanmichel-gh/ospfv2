@@ -117,6 +117,16 @@ module OSPFv2
       end
 
       # Runs the whole calculation. +max_paths+ caps equal-cost next hops.
+      # Each two-way link of one area's LSAs, as the shortest-path tree
+      # reads them (RFC 2328 16.1): [from, to, metric, link] with vertices
+      # [:router, id] and [:network, DR address], and the router-LSA link
+      # (nil out of a network, whose links to its routers cost 0). TI-LFA
+      # builds its graph from these, so its trees are SPF's
+      # (docs/design/ti-lfa.md, "The graph").
+      def self.links(lsas)
+        Calculation.new(0, [], [], 1).links(Area.new(id: 0, lsas: lsas))
+      end
+
       def self.run(router_id:, areas:, externals: [], max_paths: 16)
         Calculation.new(Addr.to_i(router_id), areas, externals, max_paths).run
       end
@@ -194,6 +204,18 @@ module OSPFv2
           @routes.each_value { |r| finish(r) }
           @routers.each_value { |r| finish(r) }
           Table.new(routes: @routes, routers: @routers, stats: @stats, reached: @reached)
+        end
+
+        # See Spf.links.
+        def links(area)
+          db = index(area)
+          out = []
+          vertices = db.routers.map { |id, lsa| Vertex.new([:router, id], lsa, 0, [], []) } +
+                     db.networks.keys.filter_map { |a| (n = db.network(a)) && Vertex.new([:network, a], n, 0, [], []) }
+          vertices.each do |v|
+            each_transit_link(db, v) { |w_id, _w, cost, link| out << [v.id, w_id, cost, link] }
+          end
+          out
         end
 
         private
