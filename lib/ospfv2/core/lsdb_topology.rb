@@ -24,7 +24,11 @@ module OSPFv2
 
       # The nodes of one area. +reached+: { routers:, networks: } from
       # Spf::Table#reached, or nil when SPF built no tree there.
-      def area(lsas, reached: nil)
+      # +attributes+: Instance#link_attributes for the area. Each link
+      # gains its attributes for flex-algo, those present, and each router
+      # its link_findings, when it has any (docs/design/flex-algo.md, "API
+      # and CLI").
+      def area(lsas, reached: nil, attributes: {})
         live = lsas.reject(&:max_age?)
         routers = live.select { |l| l.type == 1 && l.ls_id == l.advr }.to_h { |l| [l.advr, l] }
         networks = live.select { |l| l.type == 2 }.group_by(&:ls_id)
@@ -33,7 +37,8 @@ module OSPFv2
         n_reached = Set.new(reached&.fetch(:networks, nil) || [])
 
         router_nodes = routers.keys.sort.filter_map do |id|
-          router_node(routers[id], routers, networks, own.fetch(id, []), r_reached.include?(id))
+          router_node(routers[id], routers, networks, own.fetch(id, []), r_reached.include?(id),
+                      attributes[Addr.to_s(id)])
         end
         network_nodes = networks.keys.sort.flat_map do |ls_id|
           live_one = network_for(ls_id, networks, routers)
@@ -54,12 +59,14 @@ module OSPFv2
         end
       end
 
-      def router_node(lsa, routers, networks, own, reachable)
+      def router_node(lsa, routers, networks, own, reachable, attributes = nil)
         flags, links = lsa.router_body
-        { id: Addr.to_s(lsa.advr), kind: 'router', reachable: reachable,
-          abr: flags[0] == 1, asbr: flags[1] == 1,
-          neighbors: neighbors(lsa, links, routers, networks),
-          prefixes: sorted(stub_prefixes(links) + own.filter_map { |l| summary_prefix(l) }) }
+        node = { id: Addr.to_s(lsa.advr), kind: 'router', reachable: reachable,
+                 abr: flags[0] == 1, asbr: flags[1] == 1,
+                 neighbors: neighbors(lsa, links, routers, networks, attributes&.fetch(:links, nil) || {}),
+                 prefixes: sorted(stub_prefixes(links) + own.filter_map { |l| summary_prefix(l) }) }
+        found = attributes&.fetch(:findings, nil) || []
+        found.empty? ? node : node.merge(link_findings: found)
       rescue Lsa::Error
         nil
       end
@@ -83,20 +90,24 @@ module OSPFv2
 
       # One per p2p link and one per transit link with a network-LSA.
       # Virtual links are left out (RFC 9552 5.7).
-      def neighbors(lsa, links, routers, networks)
+      def neighbors(lsa, links, routers, networks, attributes = {})
         backs = Hash.new { |h, k| h[k] = back_links(routers[k], lsa.advr) }
         seen = Hash.new(0)
         links.filter_map do |l|
-          case l.type
-          when 1
-            n = { id: Addr.to_s(l.id), type: 'p2p', metric: l.metric, address: Addr.to_s(l.data) }
-            back = pair(l, seen[l.id], backs[l.id], lsa, routers[l.id])
-            seen[l.id] += 1
-            back ? n.merge(remote_address: Addr.to_s(back.data)) : n
-          when 2
-            net = network_for(l.id, networks, routers) or next
-            { id: network_id(net), type: 'transit', metric: l.metric }
-          end
+          link_neighbor(l, lsa, routers, networks, backs, seen)&.merge(attributes[[l.type, l.id, l.data]] || {})
+        end
+      end
+
+      def link_neighbor(l, lsa, routers, networks, backs, seen)
+        case l.type
+        when 1
+          n = { id: Addr.to_s(l.id), type: 'p2p', metric: l.metric, address: Addr.to_s(l.data) }
+          back = pair(l, seen[l.id], backs[l.id], lsa, routers[l.id])
+          seen[l.id] += 1
+          back ? n.merge(remote_address: Addr.to_s(back.data)) : n
+        when 2
+          net = network_for(l.id, networks, routers) or return nil
+          { id: network_id(net), type: 'transit', metric: l.metric }
         end
       end
 

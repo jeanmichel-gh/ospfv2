@@ -20,6 +20,7 @@ module OSPFv2
       #   :leaf       a word and one value                    metric 10;
       #   :flag       a word alone                            passive;
       #   :keyed_leaf a word, a key and one sub-leaf value    md5 1 key "s";
+      #   :map        a word, a name and its value, many      admin-groups red 1;
       class Node
         attr_reader :name, :kind, :help, :type, :children, :secret, :sub
 
@@ -42,6 +43,9 @@ module OSPFv2
         def keyed_leaf(name, key:, sub:, type:, help: nil, secret: false)
           add(Node.new(name, :keyed_leaf, help: help, type: key, sub: [sub, type], secret: secret))
         end
+
+        # admin-groups <name> <value>: names, each with one value.
+        def map(name, key:, type:, help: nil) = add(Node.new(name, :map, help: help, type: key, sub: type))
 
         def child(word) = @children[word]
 
@@ -207,6 +211,12 @@ module OSPFv2
           container 'protocols', help: 'Routing protocols' do
             container 'ospf', help: 'OSPF version 2' do
               leaf 'export', NAME, help: 'Policy choosing routes to advertise as AS externals'
+              # ospfd's own. Junos names admin groups under [edit protocols
+              # mpls] admin-groups, 0 to 31; ospfd has no MPLS tree, and
+              # takes 0 to 1023, the range isisd took from FRR's affinity-map
+              # (docs/design/flex-algo.md, "Configuration").
+              map 'admin-groups', key: NAME, type: Schema.hint(T.range(0, 1023), '<0..1023>'),
+                                  help: 'Names for administrative groups (link colors), by bit'
               # ospfd's own, as FRR's capability opaque: Junos has no statement for it.
               flag 'opaque', help: 'Opaque LSAs (RFC 5250): set the O bit in DDs, hold and flood types 9 to 11'
               # SR-MPLS (RFC 8665). node-segment ipv4-index is Junos's; srgb,
@@ -263,6 +273,16 @@ module OSPFv2
                   flag 'mtu-ignore', help: 'Do not check the neighbor MTU'
                   flag 'passive', help: 'Advertise the subnet, form no adjacency'
                   flag 'no-adjacency-sid', help: 'Send no Adj-SID for the neighbors here (source-packet-routing)'
+                  # Link attributes for flex-algo (RFC 9492), sent in ASLA
+                  # with X (source-packet-routing). ospfd's own leaves:
+                  # Junos's OSPF pages for them could not be read
+                  # (docs/design/flex-algo.md, decision 3).
+                  list 'admin-group', key: NAME, help: 'Administrative group of this link, a name from admin-groups'
+                  leaf 'delay-metric', Schema.hint(T.range(1, 16_777_215), '<microseconds>'),
+                       help: 'Link delay in microseconds, sent as min, max and average (RFC 7471)'
+                  leaf 'te-metric', Schema.hint(T.range(1, 4_294_967_295), '<1..4294967295>'),
+                       help: 'Traffic engineering metric (RFC 3630)'
+                  list 'srlg', key: Schema.hint(T.range(0, 4_294_967_295), '<srlg>'), help: 'Shared risk link group (RFC 4203)'
                   flag 'disable', help: 'Keep the configuration, do not run OSPF here'
                   instance_eval(&Schema::AUTHENTICATION)
                   # Junos: [edit protocols ospf area area-id interface

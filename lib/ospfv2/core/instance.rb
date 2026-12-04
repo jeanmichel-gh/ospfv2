@@ -7,6 +7,7 @@ require_relative 'lsa'
 require_relative 'validation'
 require_relative 'router_information'
 require_relative 'extended'
+require_relative 'link_attributes'
 require_relative 'sr_labels'
 require_relative 'lsdb'
 require_relative 'wire'
@@ -505,6 +506,24 @@ module OSPFv2
           out[t.key] = { link_type: t.link_type, link_id: Addr.to_s(t.link_id), link_data: Addr.to_s(t.link_data),
                          opaque_id: oid, adj_sids: valid.(t.adj_sids), lan_adj_sids: valid.(t.lan_adj_sids) }
         end.transform_values { |r| { links: r[:items].values, findings: r[:findings] } }
+      end
+
+      # Each router's link attributes for flex-algo in +area+
+      # (LinkAttributes), by [link type, link ID, link data] as the
+      # router-LSA has them (RFC 7684 section 3.1), and the findings on
+      # them (Validation's flex_algo group). A link without attributes is
+      # left out.
+      #   { router id => { links: { [type, id, data] => { affinity:, te_metric:, delay:, srlg: } }, findings: [] } }
+      def link_attributes(area)
+        action = ->(rule) { Validation.rule(rule).actions.fetch(@receive_policy) }
+        read_extended(area, ExtendedLink) do |body, out, oid|
+          t = body.links.first or next
+          next if out.key?(t.key) && out[t.key][:opaque_id] <= oid
+          out[t.key] = { opaque_id: oid, attributes: LinkAttributes.read(t, action: action) }
+        end.transform_values do |r|
+          { links: r[:items].transform_values { _1[:attributes] }.reject { |_, a| a.empty? },
+            findings: r[:findings].select { _1[:group] == 'flex_algo' } }
+        end
       end
 
       # The opaque LSAs of +kind+'s opaque type in +area+ (and the AS's

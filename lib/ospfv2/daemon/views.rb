@@ -154,7 +154,9 @@ module OSPFv2
           next { area: Core::Addr.to_s(id) }.merge(base, nodes: []) if a.nil? && @daemon.configured_area?(id)
           raise ArgumentError, "not in area #{Core::Addr.to_s(id)}; areas: #{r.areas.values.map(&:id_s).join(', ')}" unless a
 
-          { area: a.id_s }.merge(base, nodes: Core::LsdbTopology.area(a.lsdb.live, reached: t.reached[id]))
+          attributes = r.opaque? ? r.link_attributes(a) : {}
+          { area: a.id_s }.merge(base, nodes: Core::LsdbTopology.area(a.lsdb.live, reached: t.reached[id],
+                                                                      attributes: attributes))
         end
       end
 

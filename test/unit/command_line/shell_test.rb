@@ -209,6 +209,10 @@ class TestCommandLineShell < Test::Unit::TestCase
     assert_match(/  md5\s+Keyed MD5/, @sh.execute('set protocols ospf area 0 interface eth1 authentication ?'))
     assert_match(/<1\.\.65535>/, @sh.execute('set protocols ospf area 0 interface eth1 metric ?'))
     assert_match(/<area-id>/, @sh.execute('set protocols ospf area ?'))
+    assert_match(/<name>\s+Names for administrative groups/, @sh.execute('set protocols ospf admin-groups ?'))
+    assert_match(/<0\.\.1023>\s+Value/, @sh.execute('set protocols ospf admin-groups red ?'))
+    assert_match(/<cr>/, @sh.execute('set protocols ospf admin-groups red 1 ?'))
+    assert_match(/<microseconds>/, @sh.execute('set protocols ospf area 0 interface eth1 delay-metric ?'))
   end
 
   def test_tab_completion
@@ -217,6 +221,8 @@ class TestCommandLineShell < Test::Unit::TestCase
     assert_equal %w[clear configure], @sh.completions('', 'c')
     @sh.execute('configure')
     assert_equal ['passive'], @sh.completions('set protocols ospf area 0 interface eth1 ', 'pa')
+    assert_equal %w[admin-group], @sh.completions('set protocols ospf area 0 interface eth1 ', 'adm')
+    assert_equal %w[admin-groups], @sh.completions('set protocols ospf ', 'adm')
     assert_equal ['protocols'], @sh.completions('set ', 'pro')
     assert_equal %w[commit compare], @sh.completions('', 'com').sort
   end

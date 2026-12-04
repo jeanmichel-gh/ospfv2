@@ -403,6 +403,37 @@ Information LSA; its Node-SID in an extended prefix LSA (in the loopback's area)
 Adj-SID for each adjacency in an extended link LSA, a LAN Adj-SID on a broadcast link.
 An area border router gives each prefix it summarizes the SID of its route, NP set.
 
+#### Link attributes for flex-algo
+
+An interface may carry link attributes, which flex-algo reads (RFC 9492, RFC 9350
+section 12). They need `source-packet-routing`.
+
+```
+set protocols ospf admin-groups red 1
+set protocols ospf area 0 interface eth1 admin-group red
+set protocols ospf area 0 interface eth1 delay-metric 5000
+set protocols ospf area 0 interface eth1 te-metric 100
+set protocols ospf area 0 interface eth1 srlg 10
+```
+
+| Statement | What |
+| --- | --- |
+| `admin-groups NAME BIT` | a name for an administrative group (a link color), bit 0 to 1023 |
+| `admin-group NAME` on an interface | the link's groups, by name; several lines for several |
+| `delay-metric` on an interface | the link delay in microseconds, 1 to 16777215 |
+| `te-metric` on an interface | the TE metric, 1 to 4294967295 |
+| `srlg N` on an interface | the link's shared risk link groups; several lines for several |
+
+These are ospfd's own statements. Junos names admin groups under `protocols mpls`,
+bits 0 to 31, and ospfd has no MPLS tree. A commit is refused for a group name not
+under `admin-groups`, or for any of these without `source-packet-routing`. On a passive
+interface they are not sent, with a warning.
+
+ospfd sends them in one ASLA sub-TLV with the X bit, in the extended link LSA of each
+link of the interface: the groups as an Extended Admin Group, the delay as the average
+and as both min and max. A link with attributes gets an extended link LSA even under
+`no-adjacency-sid`. `show.topology` gives what each router sends.
+
 After each SPF run, and when an SR LSA or an adjacency changes, ospfd works out its label
 table (RFC 8665, RFC 8660): each route's in-label is its index in our SRGB; toward a
 next hop that advertised the SID, pop (or label 0 with NP and E), else the index in that
@@ -496,6 +527,10 @@ last SPF run reached each node: `{"area": "0.0.0.1"}`, or `{"scope": "as"}` for 
 external LSAs by ASBR. It is what a BGP-LS Producer reads (RFC 9552); a LAN is a node
 named `DR:address`. A configured area with no interface up has no nodes. `docs/design/ospf-topology.md` has its fields. Read it again after
 a `topology` event for that area or scope.
+Each link also gives its attributes for flex-algo, those sent: `affinity` (group
+bits), `te_metric`, `delay` (`min`, `max`, `average`, in microseconds) and `srlg`, read
+as RFC 9492 section 5 says. A router whose attributes break a rule has
+`link_findings`, each with its `name`, `clause` and `detail`.
 
 `events.subscribe` turns the connection into a stream of events, one per line, with a
 keepalive line every 15 seconds when nothing happens. Use a second connection for

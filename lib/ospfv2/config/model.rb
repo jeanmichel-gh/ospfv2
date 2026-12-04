@@ -48,6 +48,8 @@ module OSPFv2
         @router_id = data.dig('routing-options', 'router-id')
         @errors << 'routing-options router-id is required' unless @router_id
         @interfaces = {}
+        @link_attributes = {}
+        @admin_groups = data.dig('protocols', 'ospf', 'admin-groups') || {}
         @areas = {}
         @virtual_links = {}
         areas = data.dig('protocols', 'ospf', 'area') || {}
@@ -64,6 +66,10 @@ module OSPFv2
         @export = export_policy(data)
         @opaque = data.dig('protocols', 'ospf', 'opaque') == true
         @sr = segment_routing(data.dig('protocols', 'ospf', 'source-packet-routing'), areas)
+        if @sr.nil? && !@link_attributes.empty?
+          @errors << "interface #{@link_attributes.keys.join(', ')}: admin-group, delay-metric, te-metric and srlg " \
+                     'are sent in extended link LSAs, and need source-packet-routing'
+        end
         @warnings << 'no OSPF interfaces configured' if @interfaces.empty? && @errors.empty?
         raise Error, @errors.join("\n") unless @errors.empty?
         freeze
@@ -91,6 +97,7 @@ module OSPFv2
         end
         auth = authentication(name, i['authentication'])
         opts[:auth] = auth if auth
+        link_attributes(name, i, opts[:passive])
         if (b = i['bfd-liveness-detection'])
           if opts[:passive]
             @warnings << "interface #{name}: passive, so bfd-liveness-detection has no neighbor to run on"
@@ -179,7 +186,9 @@ module OSPFv2
       end
 
       # { srgb: [first, size], srlb: [first, size], index: or nil,
-      #   no_adj_sid: [interface names] }, or nil without the statement.
+      #   no_adj_sid: [interface names], explicit_null:,
+      #   link_attributes: { interface name => attributes } }, or nil
+      # without the statement.
       # The blocks must fit in the label space, past the reserved labels 0
       # to 15, and not overlap; the index must be inside the SRGB.
       def segment_routing(c, areas)
@@ -200,7 +209,32 @@ module OSPFv2
           @errors << "source-packet-routing node-segment ipv4-index #{index} is past the srgb's #{srgb[1]} labels"
         end
         no_adj = areas.flat_map { |_, a| (a['interface'] || {}).select { |_, i| i['no-adjacency-sid'] }.keys }
-        { srgb: srgb, srlb: srlb, index: index, no_adj_sid: no_adj, explicit_null: c['explicit-null'] == true }.freeze
+        { srgb: srgb, srlb: srlb, index: index, no_adj_sid: no_adj, explicit_null: c['explicit-null'] == true,
+          link_attributes: @link_attributes.freeze }.freeze
+      end
+
+      LINK_ATTRIBUTES = %w[admin-group delay-metric te-metric srlg].freeze
+
+      # An interface's link attributes for flex-algo (docs/design/flex-algo.md,
+      # "Configuration"): { affinity: [groups], delay:, te_metric:, srlg: [] },
+      # those configured. Admin group names come from admin-groups.
+      def link_attributes(name, i, passive)
+        given = LINK_ATTRIBUTES.select { i.key?(_1) }
+        return if given.empty?
+        if passive
+          @warnings << "interface #{name}: passive, so #{given.join(', ')} describe no link and are not sent"
+          return
+        end
+        unknown = (i['admin-group'] || {}).keys.reject { @admin_groups.key?(_1) }
+        unless unknown.empty?
+          @errors << "interface #{name}: admin-group #{unknown.join(', ')} is not defined under protocols ospf admin-groups"
+        end
+        a = {}
+        a[:affinity] = (i['admin-group'] || {}).keys.filter_map { @admin_groups[_1] }.uniq.sort if i['admin-group']
+        a[:delay] = i['delay-metric'] if i['delay-metric']
+        a[:te_metric] = i['te-metric'] if i['te-metric']
+        a[:srlg] = i['srlg'].keys.sort if i['srlg']
+        @link_attributes[name] = a.freeze
       end
 
       def kernel_options(k)

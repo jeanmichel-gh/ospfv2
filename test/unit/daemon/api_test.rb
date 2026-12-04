@@ -259,6 +259,27 @@ class TestDaemonApi < Test::Unit::TestCase
     assert_include call('api.info')[:result][:methods], 'show.topology'
   end
 
+  # docs/design/flex-algo.md, "API and CLI": each link gains its
+  # attributes for flex-algo, and the router its link_findings.
+  def test_show_topology_link_attributes
+    call('config.load', 'lines' => ['set routing-options router-id 1.1.1.1', 'set protocols ospf source-packet-routing',
+                                    'set protocols ospf area 0 interface lo passive'])
+    assert call('config.commit')[:result][:ok]
+    @loop.advance(1)
+    r = @daemon.instance
+    a0 = r.areas[0]
+    a0.lsdb.install(Core::Lsa.router(advr: '2.2.2.2', seq: 1, links: [{ type: 1, id: '1.1.1.1', data: '10.0.0.2', metric: 5 }]))
+    xl = Core::ExtendedLink
+    asla = xl::Asla.new(applications: %w[X], subs: [xl::TeMetric.new(metric: 100), xl::TeMetric.new(metric: 9)])
+    body = xl::Body.new(tlvs: [xl::Link.new(link_type: 1, link_id: '1.1.1.1', link_data: '10.0.0.2', subs: [asla])]).encode
+    a0.lsdb.install(Core::Lsa.build(type: 10, ls_id: (8 << 24) | 1, advr: '2.2.2.2', seq: 1, body: body, options: 0x42))
+    t = call('show.topology', 'area' => '0')[:result]
+    n = t[:nodes].find { _1[:id] == '2.2.2.2' }
+    assert_equal [{ id: '1.1.1.1', type: 'p2p', metric: 5, address: '10.0.0.2', te_metric: 100 }], n[:neighbors]
+    assert_equal ['asla_attribute_twice'], n[:link_findings].map { _1[:name] }
+    assert_not_include t[:nodes].find { _1[:id] == '1.1.1.1' }.keys, :link_findings, 'only when there are some'
+  end
+
   def test_show_topology_errors
     assert_match(/not configured/, call('show.topology', 'area' => '0')[:error])
     configure_lo

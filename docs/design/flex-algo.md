@@ -446,6 +446,22 @@ A commit can change all of it while ospfd runs, so no `policy.*` method
 is needed (decision 4). isisd needed `policy.flex_algo` and
 `link.attributes` because its configuration is a file.
 
+**Read for step 2, 2026-12-04.** juniper.net redirects to
+networkingdocs.hpe.com. Two pages answered: `admin-groups` is under
+`[edit protocols mpls]`, values 0 to 31, and an interface's
+`admin-group` is under `protocols mpls interface`. The OSPF pages for
+`te-metric`, `delay-metric`, `flex-algorithm` and
+`application-specific-link-attributes` answered 404. So, by decision 3,
+the step 2 leaves are ospfd's own: `protocols ospf admin-groups`, since
+ospfd has no MPLS tree, with isisd's 0 to 1023; and the interface leaves
+as above. The configuration gained a kind of statement for it, a name
+and its value, many (`admin-groups red 1`).
+
+Built in step 2: a passive interface's attributes are not sent, with a
+warning, rather than refused. The link attributes ride on
+`source-packet-routing`, as the Adj-SIDs do, since both go in the
+extended link LSA.
+
 ### Origination
 
 - **Link attributes.** Each interface with an attribute gets one ASLA

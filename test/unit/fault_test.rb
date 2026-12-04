@@ -11,8 +11,8 @@ class TestFault < Test::Unit::TestCase
   V = OSPFv2::Validation
   F = OSPFv2::Fault
 
-  def test_every_opaque_and_sr_rule_has_an_entry_and_every_entry_a_rule
-    rules = V::RULES.values.select { %i[opaque sr].include?(_1.group) }.map(&:name).sort
+  def test_every_opaque_sr_and_flex_algo_rule_has_an_entry_and_every_entry_a_rule
+    rules = V::RULES.values.select { %i[opaque sr flex_algo].include?(_1.group) }.map(&:name).sort
     assert_equal rules, F.catalog.map { _1[:finding] }.sort
     assert_equal F.names.uniq, F.names
   end

@@ -187,6 +187,8 @@ module OSPFv2
         def fields = @raw ? { value: @raw.unpack1('H*') } : attribute_fields
         def to_s = @raw ? "#{name}, #{@raw.bytesize} octets, not #{self.class::SIZE}" : attribute_s
         def name = self.class::NAME
+        # A value of the wrong size, kept as it came.
+        def wrong_size? = !@raw.nil?
 
         private
 
