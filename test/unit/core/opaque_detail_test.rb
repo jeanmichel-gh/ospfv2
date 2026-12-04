@@ -45,6 +45,34 @@ class TestCoreOpaqueDetail < Test::Unit::TestCase
                             ] }] }, D.of(8, ExtendedLink::Body.new(tlvs: [link]).encode))
   end
 
+  # The link attributes (docs/design/flex-algo.md, "Wire format"), each
+  # under its registry name.
+  def test_link_attributes
+    xl = ExtendedLink
+    asla = xl::Asla.new(applications: %w[X], udabm: [1], subs: [
+                          xl::Srlg.new(srlgs: [10]), xl::LinkDelay.new(flags: xl::LinkDelay::A, delay: 5000),
+                          xl::MinMaxLinkDelay.new(min: 1, max: 9), xl::AdminGroup.new(groups: [1]),
+                          xl::ExtendedAdminGroup.new(groups: [33]), xl::TeMetric.new(metric: 100)
+                        ])
+    assert_equal({ type: 10, name: 'asla', applications: %w[X], udabm: [1], sabm_length: 4, udabm_length: 4, sub_tlvs: [
+                   { type: 11, name: 'srlg', srlgs: [10] },
+                   { type: 12, name: 'link-delay', flags: ['A'], delay: 5000 },
+                   { type: 13, name: 'min-max-link-delay', flags: [], min: 1, max: 9 },
+                   { type: 19, name: 'admin-group', groups: [1] },
+                   { type: 20, name: 'extended-admin-group', groups: [33] },
+                   { type: 22, name: 'te-metric', metric: 100 }
+                 ] }, D.sub(asla))
+    link = xl::Link.new(link_type: 1, link_id: '10.255.0.2', link_data: '10.0.12.1', subs: [asla])
+    assert_equal 'asla', D.of(8, xl::Body.new(tlvs: [link]).encode)[:tlvs][0][:sub_tlvs][0][:name]
+  end
+
+  def test_wrong_link_attributes_give_hex
+    xl = ExtendedLink
+    assert_equal({ type: 22, name: 'te-metric', hex: '0064' }, D.sub(xl::TeMetric.new(value: '0064')))
+    assert_equal({ type: 10, name: 'asla', hex: '08000000' }, D.sub(xl::Asla.new(short: '08000000')))
+    assert_equal({ type: 11, name: 'srlg', srlgs: [10], rest: '0001' }, D.sub(xl::Srlg.new(srlgs: [10], rest: '0001')))
+  end
+
   def test_an_invalid_pair_gives_value_and_finding
     sid = ExtendedPrefix::PrefixSid.new(flags: ExtendedPrefix::PrefixSid::V, sid: 9)
     assert_equal({ value: 9, finding: 'prefix_sid_vl_invalid' }, D.sub(sid).slice(:value, :finding, :index, :label))

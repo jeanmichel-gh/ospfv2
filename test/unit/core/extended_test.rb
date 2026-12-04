@@ -27,8 +27,33 @@ class TestCoreExtended < Test::Unit::TestCase
      '000100180100000' + '00aff00020a000c01' + '0002000760000000003a9900']
   ].freeze
 
+  # The link attributes (docs/design/flex-algo.md, PR 1), against octets
+  # worked out from RFC 9492 sections 5 and 6, RFC 4203 1.3, RFC 7471
+  # 4.1 and 4.2, RFC 3630 2.5.5 and 2.5.9, and RFC 7308 2.1 and 2.2.
+  ATTRIBUTE_CASES = [
+    [XL::Srlg, { srlgs: [10, 20] }, '000b0008' + '0000000a00000014'],
+    [XL::LinkDelay, { flags: 0, delay: 5000 }, '000c0004' + '00001388'],
+    [XL::LinkDelay, { flags: XL::LinkDelay::A, delay: 0xffffff }, '000c0004' + '80ffffff'],
+    [XL::MinMaxLinkDelay, { flags: 0x80, min: 1000, max: 3000 }, '000d0008' + '800003e8' + '00000bb8'],
+    [XL::AdminGroup, { groups: [0, 5, 31] }, '00130004' + '80000021'],
+    # Group 32 is the low bit of the second word (RFC 7308 section 2.2).
+    [XL::ExtendedAdminGroup, { groups: [0, 32] }, '00140008' + '0000000100000001'],
+    [XL::ExtendedAdminGroup, { groups: [1], words: 2 }, '00140008' + '0000000200000000'],
+    [XL::TeMetric, { metric: 100 }, '00160004' + '00000064'],
+    # X is bit 3 of the SABM (RFC 9350 section 12): 0x10.
+    [XL::Asla, { applications: %w[X], subs: [{ type: 22, metric: 100 }] },
+     '000a0010' + '04000000' + '10000000' + '0016000400000064'],
+    # Zero-length masks: for every application (RFC 9492 section 5).
+    [XL::Asla, { subs: [{ type: 19, groups: [0, 5] }] }, '000a000c' + '00000000' + '0013000400000021'],
+    [XL::Asla, { applications: %w[R X], udabm: [0], subs: [{ type: 12, delay: 5000 }] },
+     '000a0014' + '04040000' + '90000000' + '80000000' + '000c000400001388'],
+    [XL::Link, { link_type: 1, link_id: '10.255.0.2', link_data: '10.0.12.1',
+                 subs: [{ type: 10, applications: %w[X], subs: [{ type: 22, metric: 100 }] }] },
+     '00010020' + '01000000' + '0aff0002' + '0a000c01' + '000a0010040000001000000000160004' + '00000064']
+  ].freeze
+
   def test_each_tlv_four_ways
-    CASES.each do |klass, fields, hex|
+    (CASES + ATTRIBUTE_CASES).each do |klass, fields, hex|
       a = klass.new(**fields)
       assert_equal hex, a.to_shex, klass.name
       assert_equal [a.encode] * 3, [klass.new(a.to_hash), klass.new([hex].pack('H*')), klass.new(a)].map(&:encode), klass.name
@@ -42,6 +67,46 @@ class TestCoreExtended < Test::Unit::TestCase
     assert_equal [[1, Addr.to_i('10.255.0.2'), Addr.to_i('10.0.12.1')], [15_001], []],
                  [l.key, l.adj_sids.map(&:sid), l.lan_adj_sids]
     assert XL::AdjSid.new(flags: 0xe0, sid: 1).backup?
+  end
+
+  def test_what_link_attributes_say
+    hex = ->(i) { [ATTRIBUTE_CASES[i][2]].pack('H*') }
+    a = XL::Asla.new(hex.call(10))
+    assert_equal [%w[R X], [0], true, 5000], [a.applications, a.udabm_bits, a.flex_algo?, a.attribute(XL::LinkDelay).delay]
+    assert_nil a.attribute(XL::TeMetric)
+    assert_equal [[0, 5, 31], 0x80000021], XL::AdminGroup.new(hex.call(4)).then { [_1.groups, _1.bits] }
+    assert_equal [0, 32], XL::ExtendedAdminGroup.new(hex.call(5)).groups
+    assert XL::LinkDelay.new(hex.call(2)).anomalous?
+    assert_equal [1000, 3000, true], XL::MinMaxLinkDelay.new(hex.call(3)).then { [_1.min, _1.max, _1.anomalous?] }
+    l = XL::Link.new(hex.call(11))
+    assert_equal [100], l.aslas.map { _1.attribute(XL::TeMetric).metric }
+    assert_equal XL::Asla::SUB_TLVS.keys.sort, [11, 12, 13, 19, 20, 22]
+  end
+
+  # Building never validates, and a wrong value goes back as it came:
+  # masks of 3 octets (RFC 9492 section 5 says 0, 4 or 8), masks longer
+  # than the value, a TE metric of 2 octets, an SRLG with 2 octets left,
+  # an attribute ospfd does not read (14, delay variation), an attribute
+  # outside ASLA.
+  def test_wrong_ones_are_kept
+    [
+      [XL::Asla, '000a000f' + '03000000' + '100000' + '0016000400000064' + '00'],
+      [XL::Asla, '000a0008' + '08000000' + '10000000'],
+      [XL::TeMetric, '00160002' + '0064' + '0000'],
+      [XL::Srlg, '000b0006' + '0000000a' + '0001' + '0000'],
+      [XL::Asla, '000a0010' + '04000000' + '10000000' + '000e0004' + '00000064'],
+      [XL::Link, '00010014' + '01000000' + '0aff0002' + '0a000c01' + '0016000400000064']
+    ].each do |klass, hex|
+      t = klass.new([hex].pack('H*'))
+      assert_equal hex, t.to_shex, hex
+      assert_equal hex, klass.new(t.to_hash).to_shex, hex
+    end
+    short = XL::Asla.new(['000a0008' + '08000000' + '10000000'].pack('H*'))
+    assert_equal [{ type: 10, short: '0800000010000000' }, []], [short.to_hash, short.subs]
+    assert_equal({ type: 22, value: '0064' }, XL::TeMetric.new(['001600020064'].pack('H*')).to_hash)
+    assert_instance_of Tlv::Unknown, XL::Asla.new(['000a0010' + '04000000' + '10000000' + '000e0004' + '00000064'].pack('H*')).subs.first
+    assert_instance_of XL::TeMetric, XL::Link.new(['00010014010000000aff00020a000c010016000400000064'].pack('H*')).subs.first
+    assert_equal({ type: 10, sabm_length: 3, subs: [] }, XL::Asla.new(['000a0007' + '03000000' + '000000' + '00'].pack('H*')).to_hash)
   end
 
   # FRR 10.5.1's, from CI's interop job (2026-11-27): its loopback with

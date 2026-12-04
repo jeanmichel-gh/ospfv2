@@ -178,7 +178,325 @@ module OSPFv2
         end
       end
 
-      SUB_TLVS = { 2 => AdjSid, 3 => LanAdjSid }.freeze
+      # ---- link attributes (RFC 9492 section 6, docs/design/flex-algo.md)
+
+      # A link attribute of a fixed size. A value of another size is kept
+      # whole, as +value+ in hex, and sent back unchanged: building never
+      # validates.
+      class FixedAttribute < Tlv
+        def fields = @raw ? { value: @raw.unpack1('H*') } : attribute_fields
+        def to_s = @raw ? "#{name}, #{@raw.bytesize} octets, not #{self.class::SIZE}" : attribute_s
+        def name = self.class::NAME
+
+        private
+
+        def set(f)
+          return @raw = [f[:value]].pack('H*') if f.key?(:value)
+          set_attribute(f)
+        end
+
+        def value = @raw || attribute_value
+
+        def decode(v)
+          return @raw = v unless v.bytesize == self.class::SIZE
+          decode_attribute(v)
+        end
+      end
+
+      # A link attribute that is a list of 32-bit words. Octets past the
+      # last whole word are kept as +rest+, in hex.
+      class WordsAttribute < Tlv
+        def name = self.class::NAME
+
+        private
+
+        def words_fields(h) = @rest.empty? ? h : h.merge(rest: @rest.unpack1('H*'))
+
+        def value = @words.pack('N*') + @rest
+
+        def decode(v)
+          n = v.bytesize / 4
+          @words = v.byteslice(0, n * 4).unpack('N*')
+          @rest = v.byteslice((n * 4)..)
+        end
+
+        def set_rest(f) = @rest = [f.fetch(:rest, '')].pack('H*')
+      end
+
+      # SRLG (RFC 4203 section 1.3; RFC 9492 section 6.1): a list of
+      # 32-bit SRLG values.
+      class Srlg < WordsAttribute
+        TYPE = 11
+        NAME = 'srlg'
+
+        def srlgs = @words
+        def fields = words_fields(srlgs: @words)
+        def to_s = "srlg #{@words.join(' ')}"
+
+        private
+
+        def set(f)
+          @words = Array(f.fetch(:srlgs, [])).map { Integer(_1) }
+          set_rest(f)
+        end
+      end
+
+      # Unidirectional Link Delay (RFC 7471 section 4.1; RFC 9492 section
+      # 6.2): the A bit, 7 reserved bits, a 24-bit delay in microseconds.
+      # The flags octet is kept whole, reserved bits and all.
+      class LinkDelay < FixedAttribute
+        TYPE = 12
+        NAME = 'link-delay'
+        SIZE = 4
+        A = 0x80
+        attr_reader :flags, :delay
+
+        def anomalous? = @flags.anybits?(A)
+
+        private
+
+        def attribute_fields = { flags: @flags, delay: @delay }
+        def attribute_s = "link-delay #{@delay} us#{anomalous? ? ' anomalous' : ''}"
+
+        def set_attribute(f)
+          @flags = Integer(f.fetch(:flags, 0))
+          @delay = Integer(f.fetch(:delay))
+        end
+
+        def attribute_value = [@flags].pack('C') + Tlv.three(@delay)
+
+        def decode_attribute(v)
+          @flags = v.getbyte(0)
+          @delay = Tlv.from_three(v.byteslice(1, 3))
+        end
+      end
+
+      # Min/Max Unidirectional Link Delay (RFC 7471 section 4.2; RFC 9492
+      # section 6.2): A and the minimum, a reserved octet and the maximum.
+      class MinMaxLinkDelay < FixedAttribute
+        TYPE = 13
+        NAME = 'min-max-link-delay'
+        SIZE = 8
+        A = 0x80
+        attr_reader :flags, :min, :max
+
+        def anomalous? = @flags.anybits?(A)
+
+        private
+
+        def attribute_fields
+          h = { flags: @flags, min: @min, max: @max }
+          @reserved.zero? ? h : h.merge(reserved: @reserved)
+        end
+
+        def attribute_s = "min-max-link-delay #{@min} #{@max} us#{anomalous? ? ' anomalous' : ''}"
+
+        def set_attribute(f)
+          @flags = Integer(f.fetch(:flags, 0))
+          @min = Integer(f.fetch(:min))
+          @max = Integer(f.fetch(:max))
+          @reserved = Integer(f.fetch(:reserved, 0))
+        end
+
+        def attribute_value = [@flags].pack('C') + Tlv.three(@min) + [@reserved].pack('C') + Tlv.three(@max)
+
+        def decode_attribute(v)
+          @flags = v.getbyte(0)
+          @min = Tlv.from_three(v.byteslice(1, 3))
+          @reserved = v.getbyte(4)
+          @max = Tlv.from_three(v.byteslice(5, 3))
+        end
+      end
+
+      # Groups numbered by 32-bit word, each word's least significant bit
+      # first (RFC 7308 section 2.2): group 32 is the low bit of the
+      # second word.
+      module Groups
+        module_function
+
+        def of(words) = words.each_with_index.flat_map { |w, i| (0..31).select { w[_1] == 1 }.map { (i * 32) + _1 } }
+
+        def words(groups, count = nil)
+          groups = Array(groups).map { Integer(_1) }
+          n = count || (groups.empty? ? 0 : (groups.max / 32) + 1)
+          out = Array.new(n, 0)
+          groups.each do |g|
+            raise ArgumentError, "group #{g} does not fit in #{n} words" if g.negative? || g / 32 >= n
+            out[g / 32] |= 1 << (g % 32)
+          end
+          out
+        end
+      end
+
+      # Administrative Group (RFC 3630 section 2.5.9; RFC 9492 section
+      # 6.3): 32 bits, group 0 the least significant (RFC 7308 2.2).
+      class AdminGroup < FixedAttribute
+        TYPE = 19
+        NAME = 'admin-group'
+        SIZE = 4
+        attr_reader :bits
+
+        def groups = Groups.of([@bits])
+
+        private
+
+        def attribute_fields = { groups: groups }
+        def attribute_s = "admin-group #{groups.join(' ')}"
+        def set_attribute(f) = @bits = Groups.words(f.fetch(:groups, []), 1).first
+        def attribute_value = [@bits].pack('N')
+        def decode_attribute(v) = @bits = v.unpack1('N')
+      end
+
+      # Extended Administrative Group (RFC 7308 section 2.1; RFC 9492
+      # section 6.3): any number of 32-bit words. +words+ is given when
+      # it is more than the highest group needs.
+      class ExtendedAdminGroup < WordsAttribute
+        TYPE = 20
+        NAME = 'extended-admin-group'
+
+        def groups = Groups.of(@words)
+
+        def fields
+          h = { groups: groups }
+          h[:words] = @words.size unless @words.size == Groups.words(groups).size
+          words_fields(h)
+        end
+
+        def to_s = "extended-admin-group #{groups.join(' ')}"
+
+        private
+
+        def set(f)
+          @words = Groups.words(f.fetch(:groups, []), f[:words] && Integer(f[:words]))
+          set_rest(f)
+        end
+      end
+
+      # TE Metric (RFC 3630 section 2.5.5; RFC 9492 section 6.4): 4 octets.
+      class TeMetric < FixedAttribute
+        TYPE = 22
+        NAME = 'te-metric'
+        SIZE = 4
+        attr_reader :metric
+
+        private
+
+        def attribute_fields = { metric: @metric }
+        def attribute_s = "te-metric #{@metric}"
+        def set_attribute(f) = @metric = Integer(f.fetch(:metric))
+        def attribute_value = [@metric].pack('N')
+        def decode_attribute(v) = @metric = v.unpack1('N')
+      end
+
+      # The link attributes RFC 9492 section 5 lists that ospfd reads, by
+      # their Extended Link TLV sub-TLV numbers (section 6). The others
+      # (14 to 18) are kept as Tlv::Unknown.
+      ATTRIBUTES = [Srlg, LinkDelay, MinMaxLinkDelay, AdminGroup, ExtendedAdminGroup, TeMetric].to_h { [_1::TYPE, _1] }.freeze
+
+      # The Application-Specific Link Attributes sub-TLV (RFC 9492 section
+      # 5): type 10 under the Extended Link TLV.
+      #
+      #   | SABM Length | UDABM Length |   Reserved   |  SABM  UDABM  sub-TLVs
+      #
+      # Mask bits are numbered from the most significant bit of the first
+      # octet. Standard bits 0 to 2 are R, S and F (section 5); bit 3 is
+      # X, flex-algo (RFC 9350 section 12), so X is 0x10 of the first
+      # octet. There is no L flag in OSPFv2.
+      #
+      # Each length is kept as it came, 0, 4, 8 or another: section 5's
+      # "MUST be ignored" is the receiver's to decide. Masks longer than
+      # the value keep the whole value as +short+, in hex.
+      class Asla < Tlv
+        TYPE = 10
+        APPLICATIONS = %w[R S F X].freeze
+        SUB_TLVS = ATTRIBUTES
+        attr_reader :sabm_length, :udabm_length, :subs, :short
+
+        # The standard applications set, by letter.
+        def applications = APPLICATIONS.each_index.select { bit?(@sabm, _1) }.map { APPLICATIONS[_1] }
+        def application?(letter) = applications.include?(letter.to_s.upcase)
+        def flex_algo? = application?('X')
+        def sabm_bits = bits(@sabm)
+        def udabm_bits = bits(@udabm)
+
+        # The attribute of +klass+, the first if several.
+        def attribute(klass) = @subs.find { _1.is_a?(klass) }
+
+        def fields
+          return { short: @short.unpack1('H*') } if @short
+          named = applications
+          other = sabm_bits.reject { _1 < APPLICATIONS.size }
+          h = {}
+          h[:applications] = named unless named.empty?
+          h[:sabm_bits] = other unless other.empty?
+          h[:sabm_length] = @sabm_length unless @sabm_length == minimal(sabm_bits)
+          h[:udabm] = udabm_bits unless udabm_bits.empty?
+          h[:udabm_length] = @udabm_length unless @udabm_length == minimal(udabm_bits)
+          h[:reserved] = @reserved unless @reserved.zero?
+          h.merge(subs: @subs.map(&:to_hash))
+        end
+
+        def to_s
+          return "asla, #{@short.bytesize} octets, shorter than its masks" if @short
+          apps = applications + (udabm_bits.empty? ? [] : ["user #{udabm_bits.join(',')}"])
+          (["asla #{apps.empty? ? 'any application' : apps.join(' ')}"] + @subs.map { "  #{_1}" }).join("\n")
+        end
+
+        private
+
+        def bit?(octets, n) = octets.getbyte(n / 8).to_i.anybits?(0x80 >> (n % 8))
+        def bits(octets) = (0...(octets.bytesize * 8)).select { bit?(octets, _1) }
+
+        # Whole 4-octet words: section 5 allows 0, 4 or 8.
+        def minimal(list) = list.empty? ? 0 : ((list.max / 32) + 1) * 4
+
+        def mask(list, length)
+          out = Array.new(length, 0)
+          list.each do |n|
+            raise ArgumentError, "bit #{n} does not fit in a #{length} octet mask" if n.negative? || n / 8 >= length
+            out[n / 8] |= 0x80 >> (n % 8)
+          end
+          out.pack('C*')
+        end
+
+        def set(f)
+          if f.key?(:short)
+            @short = [f[:short]].pack('H*')
+            return @subs = []
+          end
+          std = Array(f[:applications]).map do |l|
+            APPLICATIONS.index(l.to_s.upcase) or raise ArgumentError, "no application #{l.inspect}; they are #{APPLICATIONS.join}"
+          end + Array(f[:sabm_bits]).map { Integer(_1) }
+          user = Array(f[:udabm]).map { Integer(_1) }
+          @sabm_length = Integer(f.fetch(:sabm_length) { minimal(std) })
+          @udabm_length = Integer(f.fetch(:udabm_length) { minimal(user) })
+          @sabm = mask(std, @sabm_length)
+          @udabm = mask(user, @udabm_length)
+          @reserved = Integer(f.fetch(:reserved, 0))
+          @subs = Array(f[:subs]).map { _1.is_a?(Tlv) ? _1 : Tlv.from_hash(_1, SUB_TLVS) }
+        end
+
+        def value
+          return @short if @short
+          [@sabm_length, @udabm_length, @reserved].pack('CCn') + @sabm + @udabm + @subs.map(&:encode).join
+        end
+
+        def decode(v)
+          if v.bytesize < 4 || v.bytesize < 4 + v.getbyte(0) + v.getbyte(1)
+            @short = v
+            return @subs = []
+          end
+          @sabm_length, @udabm_length, @reserved = v.unpack('CCn')
+          @sabm = v.byteslice(4, @sabm_length)
+          @udabm = v.byteslice(4 + @sabm_length, @udabm_length)
+          @subs = Tlv.list(v.byteslice((4 + @sabm_length + @udabm_length)..), SUB_TLVS)
+        end
+      end
+
+      # The link attributes are registered here too, with the same
+      # numbers: one sent outside ASLA is decoded, and validation finds it
+      # (docs/design/flex-algo.md, "Wire format").
+      SUB_TLVS = { 2 => AdjSid, 3 => LanAdjSid, Asla::TYPE => Asla }.merge(ATTRIBUTES).freeze
 
       # The Extended Link TLV (RFC 7684 section 3.1): a link of the
       # router-LSA (RFC 2328 A.4.2: 1 p2p, 2 transit, 3 stub, 4 virtual).
@@ -188,6 +506,7 @@ module OSPFv2
 
         def adj_sids = @subs.grep(AdjSid).reject { _1.is_a?(LanAdjSid) }
         def lan_adj_sids = @subs.grep(LanAdjSid)
+        def aslas = @subs.grep(Asla)
         def key = [@link_type, @link_id, @link_data]
         def fields = { link_type: @link_type, link_id: Addr.to_s(@link_id), link_data: Addr.to_s(@link_data),
                        subs: @subs.map(&:to_hash) }

@@ -20,7 +20,7 @@ module OSPFv2
   # from the start of the frame. A mask is the field's bits within its bytes
   # (big endian). An LSA, or an LSA header in a DD or Ack packet, carries
   # its instance key in +lsa+, the key the console follows an LSA by.
-  # An SR TLV or sub-TLV carries +key+, its registry name with hyphens
+  # An SR or link attribute TLV or sub-TLV carries +key+, its registry name with hyphens
   # (prefix-sid, adj-sid), the word a filter finds in OSPF and IS-IS alike.
   #
   # The dissector never raises on a bad frame: what does not parse becomes
@@ -65,6 +65,10 @@ module OSPFv2
     PREFIX_SID_FLAGS = { 0x40 => 'NP', 0x20 => 'M', 0x10 => 'E', 0x08 => 'V', 0x04 => 'L' }.freeze
     ADJ_SID_FLAGS = { 0x80 => 'B', 0x40 => 'V', 0x20 => 'L', 0x10 => 'G', 0x08 => 'P' }.freeze
     PREFIX_FLAGS = { 0x80 => 'A', 0x40 => 'N' }.freeze
+    # The SABM's first octet (RFC 9492 section 5; X, RFC 9350 section 12)
+    # and the delay sub-TLVs' A bit (RFC 7471 sections 4.1 and 4.2).
+    SABM_FLAGS = { 0x80 => 'R', 0x40 => 'S', 0x20 => 'F', 0x10 => 'X' }.freeze
+    DELAY_FLAGS = { 0x80 => 'A' }.freeze
 
     module_function
 
@@ -596,9 +600,79 @@ module OSPFv2
         t = u8(v)
         kids = [field('link type', v, 1, t, "#{t} #{LINK_TYPES.fetch(t, '?')}"), num('reserved', v + 1, 3),
                 addr('link id', v + 4), addr('link data', v + 8)]
-        subs = tlvs(v + 12, stop, { 2 => :adj_sid, 3 => :lan_adj_sid }, 'sub-TLV')
+        subs = tlvs(v + 12, stop, { 2 => :adj_sid, 3 => :lan_adj_sid, 10 => :asla }.merge(LINK_ATTRIBUTES), 'sub-TLV')
         tlv('Extended Link', 'extended-link', o, head, stop, kids + subs,
             "#{LINK_TYPES.fetch(t, t)} #{ip4(v + 4)} data #{ip4(v + 8)}")
+      end
+
+      # The link attributes RFC 9492 section 6 numbers, under ASLA and,
+      # by the same numbers, under the Extended Link TLV.
+      LINK_ATTRIBUTES = { 11 => :srlg, 12 => :link_delay, 13 => :min_max_link_delay, 19 => :admin_group,
+                          20 => :extended_admin_group, 22 => :te_metric }.freeze
+
+      # The ASLA sub-TLV (RFC 9492 section 5): the mask lengths, a
+      # reserved word, the SABM and UDABM, then link attribute sub-TLVs.
+      def asla(o, head, v, stop)
+        return tlv('ASLA', 'asla', o, head, stop, [truncated(v, stop)].compact) if v + 4 > stop
+        sl = u8(v)
+        ul = u8(v + 1)
+        kids = [num('SABM length', v, 1), num('UDABM length', v + 1, 1), num('reserved', v + 2, 2)]
+        return tlv('ASLA', 'asla', o, head, stop, kids + [truncated(v + 4, stop)].compact) if v + 4 + sl + ul > stop
+        apps = []
+        if sl.positive?
+          first = bits('SABM', v + 4, 1, SABM_FLAGS)
+          apps = SABM_FLAGS.select { |m, _| u8(v + 4).anybits?(m) }.values
+          kids << first
+          kids << field('SABM rest', v + 5, sl - 1, hex(v + 5, sl - 1)) if sl > 1
+        end
+        kids << field('UDABM', v + 4 + sl, ul, hex(v + 4 + sl, ul)) if ul.positive?
+        subs = tlvs(v + 4 + sl + ul, stop, LINK_ATTRIBUTES, 'sub-TLV')
+        tlv('ASLA', 'asla', o, head, stop, kids + subs, apps.empty? ? 'any application' : apps.join(' '))
+      end
+
+      # RFC 4203 section 1.3: 32-bit SRLG values.
+      def srlg(o, head, v, stop)
+        kids = (v...(stop - 3)).step(4).map { num('SRLG', _1, 4) }
+        tlv('SRLG', 'srlg', o, head, stop, kids, "srlg #{kids.map(&:value).join(' ')}")
+      end
+
+      # RFC 7471 section 4.1: A, 7 reserved bits, a 24-bit delay.
+      def link_delay(o, head, v, stop)
+        return tlv('Link Delay', 'link-delay', o, head, stop, []) unless stop - v == 4
+        kids = [bits('flags', v, 1, DELAY_FLAGS), num('delay', v + 1, 3)]
+        tlv('Link Delay', 'link-delay', o, head, stop, kids, "delay #{u24(v + 1)} us")
+      end
+
+      # RFC 7471 section 4.2: A and the minimum, a reserved octet and the
+      # maximum.
+      def min_max_link_delay(o, head, v, stop)
+        return tlv('Min/Max Link Delay', 'min-max-link-delay', o, head, stop, []) unless stop - v == 8
+        kids = [bits('flags', v, 1, DELAY_FLAGS), num('min delay', v + 1, 3), num('reserved', v + 4, 1),
+                num('max delay', v + 5, 3)]
+        tlv('Min/Max Link Delay', 'min-max-link-delay', o, head, stop, kids, "min #{u24(v + 1)} max #{u24(v + 5)} us")
+      end
+
+      # Groups by 32-bit word, each word's low bit first (RFC 7308 2.2).
+      def groups(off, stop)
+        (off...(stop - 3)).step(4).each_with_index.flat_map { |w, i| (0..31).select { u32(w)[_1] == 1 }.map { (i * 32) + _1 } }
+      end
+
+      # RFC 3630 section 2.5.9: 32 bits, group 0 the least significant.
+      def admin_group(o, head, v, stop)
+        return tlv('Administrative Group', 'admin-group', o, head, stop, []) unless stop - v == 4
+        tlv('Administrative Group', 'admin-group', o, head, stop, [num('admin group', v, 4)], "groups #{groups(v, stop).join(' ')}")
+      end
+
+      # RFC 7308 section 2.1: any number of 32-bit words.
+      def extended_admin_group(o, head, v, stop)
+        kids = (v...(stop - 3)).step(4).map { num('extended admin group', _1, 4) }
+        tlv('Extended Administrative Group', 'extended-admin-group', o, head, stop, kids, "groups #{groups(v, stop).join(' ')}")
+      end
+
+      # RFC 3630 section 2.5.5: 4 octets.
+      def te_metric(o, head, v, stop)
+        return tlv('TE Metric', 'te-metric', o, head, stop, []) unless stop - v == 4
+        tlv('TE Metric', 'te-metric', o, head, stop, [num('TE metric', v, 4)], "metric #{u32(v)}")
       end
 
       # The Adj-SID sub-TLV (RFC 8665 section 6.1).

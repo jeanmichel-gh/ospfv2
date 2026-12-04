@@ -25,6 +25,7 @@ module OSPFv2
       PREFIX_SID_FLAGS = { 0x40 => 'NP', 0x20 => 'M', 0x10 => 'E', 0x08 => 'V', 0x04 => 'L' }.freeze # RFC 8665 5
       ADJ_SID_FLAGS = { 0x80 => 'B', 0x40 => 'V', 0x20 => 'L', 0x10 => 'G', 0x08 => 'P' }.freeze # RFC 8665 6.1
       LINK_TYPES = { 1 => 'p2p', 2 => 'transit', 3 => 'stub', 4 => 'virtual' }.freeze # RFC 2328 A.4.2
+      DELAY_FLAGS = { 0x80 => 'A' }.freeze # RFC 7471 sections 4.1 and 4.2
 
       BODIES = { RI::OPAQUE_TYPE => RI::Body, XP::OPAQUE_TYPE => XP::Body, XL::OPAQUE_TYPE => XL::Body }.freeze
 
@@ -67,6 +68,8 @@ module OSPFv2
           { type: 2, name: 'adj-sid', flags: flags(t.flags, ADJ_SID_FLAGS), mt_id: t.mt_id, weight: t.weight }
             .merge(sid(t, XL::AdjSid::V, XL::AdjSid::L, :adj_sid_vl_invalid))
         when RI::SidLabel then { type: 1, name: 'sid-label' }.merge(t.label? ? { label: t.sid } : { sid: t.sid })
+        when XL::Asla then asla(t)
+        when XL::FixedAttribute, XL::WordsAttribute then attribute(t)
         else unknown(t)
         end
       end
@@ -89,6 +92,32 @@ module OSPFv2
         d[:finding] = 'range_two_sid_labels' if t.sid_labels > 1
         others = t.subs.reject { _1.is_a?(RI::SidLabel) }
         others.empty? ? d : d.merge(sub_tlvs: others.map { sub(_1) })
+      end
+
+      # RFC 9492 section 5: the applications by letter, other bits by
+      # number, both lengths as sent, then the attributes.
+      def asla(t)
+        return { type: t.type, name: 'asla', hex: t.short.unpack1('H*') } if t.short
+        d = { type: t.type, name: 'asla', applications: t.applications }
+        other = t.sabm_bits.reject { _1 < XL::Asla::APPLICATIONS.size }
+        d[:sabm_bits] = other unless other.empty?
+        d.merge(udabm: t.udabm_bits, sabm_length: t.sabm_length, udabm_length: t.udabm_length, sub_tlvs: t.subs.map { sub(_1) })
+      end
+
+      # A link attribute (RFC 9492 section 6). One of the wrong size gives
+      # its octets.
+      def attribute(t)
+        d = { type: t.type, name: t.name }
+        return d.merge(hex: t.to_hash[:value]) if t.to_hash.key?(:value)
+        d.merge!(case t
+                 when XL::Srlg then { srlgs: t.srlgs }
+                 when XL::LinkDelay then { flags: flags(t.flags, DELAY_FLAGS), delay: t.delay }
+                 when XL::MinMaxLinkDelay then { flags: flags(t.flags, DELAY_FLAGS), min: t.min, max: t.max }
+                 when XL::AdminGroup, XL::ExtendedAdminGroup then { groups: t.groups }
+                 when XL::TeMetric then { metric: t.metric }
+                 end)
+        rest = t.to_hash[:rest]
+        rest ? d.merge(rest: rest) : d
       end
 
       def unknown(t) = { type: t.type, hex: t.is_a?(Tlv::Unknown) ? t.value.unpack1('H*') : t.to_shex }
