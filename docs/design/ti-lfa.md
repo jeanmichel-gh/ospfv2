@@ -143,11 +143,15 @@ Read at ospfv2 `0e2d6b3`, 2026-12-03.
   prefix, length and metric: "the same prefix at two metrics is two
   routes". ospfd never overwrites another route to the same prefix at
   the same metric. No backup route, no `ignore_routes_with_linkdown`.
-- **Failure detection.** A lost carrier takes the interface down and
-  its neighbors with it; BFD Down (`core/bfd.rb`) and the dead interval
-  kill the neighbor. Each schedules SPF through the RFC 8405 back-off
-  (`core/spf_scheduler.rb`), whose initial delay is 50 ms by default.
-  Then the FIB manager writes the new routes.
+- **Failure detection.** BFD Down (`core/bfd.rb`) and the dead interval
+  kill a neighbor. A lost carrier does not, today. ospfd reads its
+  interfaces every 5 s (`Daemon::RECHECK`, `recheck_links`), and
+  `Daemon::System#links` takes a link as up from `IFF_UP` alone, which is
+  the administrative flag. A veth whose far end goes down keeps
+  `IFF_UP` and loses only `IFF_RUNNING`, so ospfd waits for BFD or the
+  dead interval, 40 s by default. Each death schedules SPF through the
+  RFC 8405 back-off (`core/spf_scheduler.rb`), whose initial delay is
+  50 ms by default. Then the FIB manager writes the new routes.
 - **No LFA of any kind**, and no `backup` in any view.
 - **Conventions** (routescope `docs/design/protocol-conventions.md`):
   `core/validation.rb` with its policies and groups, `OSPFv2::Fault` and
@@ -176,10 +180,27 @@ isisd's, the model (isis `docs/ti-lfa.md`, at isis `67c93bb`):
   8 to 75 ms after the far end of a veth went down (five runs, Linux
   7.0). A label route has no backup in the kernel; it switches when
   isisd converges. Whether nexthop objects and a batched label swap are
-  worth building is isis's step 2c, being measured now.
+  worth building was isis's step 2c, measured in isis #177 (below).
 - The fault catalog's ten TI-LFA topologies, the packets at the PLR,
   three behaviours, and FRR's isisd held to a recorded table in network
   namespaces.
+- **Step 2c, measured** (isis #177, open at this writing; isis
+  `docs/ti-lfa.md`, "Convergence, measured for step 2c"), on ospflab,
+  2026-12-03, in network namespaces, five runs each:
+  - On carrier loss, IP took the kernel backup in 0 to 6 ms, but
+    labelled traffic was lost for 9.7 to 13.5 s: isisd does not watch
+    carrier, so it waited for the hold timer.
+  - After the PLR converged, a micro-loop with a neighbor that still
+    reached D through the PLR cost 0.4 to 7.9 s more. It ended when that
+    neighbor's route changed; isis names flooding pacing as the likely
+    cause.
+  - The batch moved 1000 label routes in 0.6 to 0.8 ms (one by one, 3.7
+    to 8.5 ms); deleting one nexthop object moved 10000 IP routes to
+    their backups in about 1 ms (one by one, 0.9 to 1.7 s).
+  - Its recommendation: do not build 2c as designed. First, carrier
+    loss drops the adjacency at once; then faster flooding; then a
+    local convergence delay at the PLR, where the batch and nexthop
+    objects belong.
 
 ## FRR 10.7.1, measured
 
@@ -434,14 +455,21 @@ isisd's, and for the same reasons, measured in its spec:
   `kernel: false`: the backups are computed and shown, not installed.
 - **Label routes** have no metric and no backup in the kernel, so they
   switch when ospfd converges, as isisd's. So does any failure carrier
-  does not show: BFD Down and the dead interval. isis's step 2c measures
-  whether nexthop objects and a batched label swap shorten that; ospfd
-  follows its answer (question 7).
+  does not show: BFD Down and the dead interval.
+- **Carrier loss kills the neighbors at once.** Without it, labelled
+  traffic waits for BFD or the dead interval, as isis #177 measured for
+  isisd (9.7 to 13.5 s on its hold timer). ospfd reads `IFF_RUNNING`
+  beside `IFF_UP`, and learns a change from an `RTNLGRP_LINK` netlink
+  subscription rather than the 5 s poll. A link that loses carrier takes
+  its interface down (RFC 2328 section 9.3, InterfaceDown), which kills
+  its neighbors and schedules SPF. This is step 2c, below (question 7).
 - **Then convergence.** The failure schedules SPF as today, through the
   RFC 8405 back-off; the new primaries replace the old, and the backups
   are computed again. RFC 5286 section 4.1 says to hold the alternate
   until the new primary is safe; the first version converges as today,
-  as isis's decision 2 (question 6).
+  as isis's decision 2 (question 6). isis #177 measured a micro-loop
+  after its PLR converged (0.4 to 7.9 s), so the lab measures one here
+  too, and step 9 follows if it shows one.
 
 On an interface without TI-LFA, nothing is computed or installed for
 routes through it.
@@ -702,8 +730,11 @@ One topic each, in ospfv2 unless said, in this order:
      ospf-cli's forms.
    - 2b. Backup routes in the kernel at the metric plus 100, the
      sysctls, `show.fib`'s rows; the netlink octets and the kernel test.
-   - 2c. Whatever isis's step 2c shows worth building, for label routes
-     and failures carrier does not show (question 7).
+   - 2c. Carrier loss kills the neighbors at once: `IFF_RUNNING` and an
+     `RTNLGRP_LINK` subscription, with a test that fails before it (a
+     veth's far end down, the neighbor gone before the dead interval).
+     Nexthop objects and a batched label swap are not built here; they
+     wait for step 9 (question 7).
 3. **Node protection**, with link fallback and the broadcast rule.
 4. **The catalog and the simulator**: `Fault::TI_LFA_TOPOLOGIES`, the
    topology files, the simulator's two Adj-SIDs, `/api/behave` and its
@@ -722,7 +753,9 @@ Later, each after the lab, each its own pull request:
    not touch the area. Needs the two-area lab sr-ospf.md left open.
 8. **Per algorithm**, flex-algo's step 10, after flex-algo's step 5.
 9. **Holding the alternate** (RFC 5286 section 4.1, RFC 8333's local
-   convergence delay), if a lab shows a micro-loop.
+   convergence delay), if a lab shows a micro-loop, as isis #177's did.
+   The batched label swap and nexthop objects belong here, as isis
+   #177 recommends.
 
 `CLAUDE.md`'s "Where the work is going" gains a TI-LFA table in this
 pull request, and its status moves with each step.
@@ -762,11 +795,16 @@ Each with the recommended answer.
    and RFC 9855 section 9.
 6. **Converge at once.** No hold of the alternate in the first version,
    as isis's decision 2, though ospfd's back-off already delays SPF by
-   50 ms? *Recommended: yes*; step 9 if a lab shows a micro-loop.
-7. **Label routes and failures carrier does not show.** Wait for isis's
-   step 2c measurement, and build in ospfd only what it shows worth?
-   *Recommended: yes.* It matters more here than in isisd: per algorithm,
-   every backup is a label route.
+   50 ms? *Recommended: yes*; the lab measures the micro-loop isis #177
+   found in isisd (0.4 to 7.9 s), and step 9 follows if ospfd has one.
+7. **Carrier loss first, not 2c as isis designed it.** Step 2c here is
+   carrier loss killing the neighbors at once, and nexthop objects and a
+   batched label swap wait for step 9, as isis #177 recommends?
+   *Recommended: yes.* Today ospfd sees only `IFF_UP`, every 5 s, so a
+   lost carrier waits for BFD or the 40 s dead interval. isis #177
+   measured the same gap costing labelled traffic 9.7 to 13.5 s. It
+   matters more here than in isisd: per algorithm, every backup is a
+   label route.
 8. **FRR in the tests.** FRR 10.7.1's ospfd gives repair stacks that do
    not forward and crashes as a PLR on a broadcast link. Use FRR as a
    bystander, hold it as a point-to-point PLR to a recorded table, and
