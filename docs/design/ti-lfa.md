@@ -184,7 +184,7 @@ isisd's, the model (isis `docs/ti-lfa.md`, at isis `67c93bb`):
 - The fault catalog's ten TI-LFA topologies, the packets at the PLR,
   three behaviours, and FRR's isisd held to a recorded table in network
   namespaces.
-- **Step 2c, measured** (isis #177, open at this writing; isis
+- **Step 2c, measured** (isis #177, merged as e29b663; isis
   `docs/ti-lfa.md`, "Convergence, measured for step 2c"), on ospflab,
   2026-12-03, in network namespaces, five runs each:
   - On carrier loss, IP took the kernel backup in 0 to 6 ms, but
