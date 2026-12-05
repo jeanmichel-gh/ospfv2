@@ -215,6 +215,8 @@ module OSPFv2
       end
 
       MAXIMUM_LABELS = 30 # the most labels Linux pushes; a push of 31 is refused
+      MAX_KERNEL_METRIC = 4_294_967_295
+      BACKUP_OFFSET = 100 # as Fib::Manager; checked by a test
 
       # TI-LFA (docs/design/ti-lfa.md, "Configuration"): { interfaces: {
       # name => :link }, maximum_labels: }, or nil when no interface has
@@ -234,6 +236,11 @@ module OSPFv2
           next true unless @interfaces[n][:passive]
           @warnings << "interface #{n}: passive, so post-convergence-lfa has no neighbor to protect"
           false
+        end
+        top = MAX_KERNEL_METRIC - BACKUP_OFFSET
+        if @kernel[:install] && @kernel[:metric] > top
+          @errors << "#{where}: backups go into the kernel at the metric plus #{BACKUP_OFFSET}, " \
+                     "so routing-options kernel metric must be #{top} or less"
         end
         { interfaces: names.to_h { [_1, :link] }.freeze,
           maximum_labels: opts['maximum-labels'] || MAXIMUM_LABELS }.freeze

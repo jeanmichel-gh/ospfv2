@@ -30,12 +30,21 @@ module OSPFv2
     # and changed first, deleted last, held through the start, repaired
     # on reconcile. +labels+ false (the host takes no label routes) leaves
     # both out: IP routes only.
+    #
+    # TI-LFA (docs/design/ti-lfa.md, "The data plane"): with +backups_on+,
+    # each route's backup (Instance#ti_lfa_backups) is a second route to
+    # the prefix at the metric plus BACKUP_OFFSET, one next hop pushing
+    # its labels. With ignore_routes_with_linkdown set, a link that loses
+    # carrier makes the kernel pass over the route through it and take the
+    # backup, with no daemon. A backup that pushes labels needs +labels_on+.
+    # Off by default: the daemon turns it on once the host's sysctls are set.
     class Manager
       DEFAULTS = { metric: 20, hold: 60, retry: 5, reconcile: 60 }.freeze
       EXCHANGING = %i[exstart exchange loading].freeze
+      BACKUP_OFFSET = 100 # isisd's: a backup this far past its route's metric
 
-      # One row of #status.
-      Entry = Struct.new(:key, :want, :have, :state, :error, keyword_init: true)
+      # One row of #status. +backup+: at the backup metric.
+      Entry = Struct.new(:key, :want, :have, :state, :error, :backup, keyword_init: true)
 
       attr_reader :backend, :metric, :failed, :repairs, :last_reconcile
 
@@ -55,6 +64,7 @@ module OSPFv2
         @reconcile_every = o[:reconcile]
         @installed = {}   # kernel_key => Route, what we believe the kernel holds
         @labels_on = true
+        @backups_on = false
         @installed_labels = {} # label => Label, what we believe the kernel holds
         @want_labels = {}
         @failed = {}      # kernel_key => message, routes the kernel refused
@@ -124,6 +134,17 @@ module OSPFv2
         @labels_on = on
         sync
       end
+
+      # Whether TI-LFA's backups go in (Daemon: System#ti_lfa set the sysctls).
+      attr_reader :backups_on
+
+      def backups_on=(on)
+        return if on == @backups_on
+        @backups_on = on
+        sync
+      end
+
+      def backup_metric = @metric + BACKUP_OFFSET
 
       # Every label route we want or the kernel holds, as #status does routes.
       def label_status
@@ -217,7 +238,7 @@ module OSPFv2
                   elsif @holding then :held
                   else :extra
                   end
-          Entry.new(key: k, want: want, have: got, state: state, error: @failed[k])
+          Entry.new(key: k, want: want, have: got, state: state, error: @failed[k], backup: k[2] == backup_metric)
         end
       end
 
@@ -226,15 +247,23 @@ module OSPFv2
       def wanted
         return {} unless @instance
         sr = @labels_on && @instance.respond_to?(:sr_labels) ? @instance.sr_labels : nil
-        @instance.routes.each_value.filter_map do |r|
+        backups = @backups_on && @instance.respond_to?(:ti_lfa_backups) ? @instance.ti_lfa_backups&.routes : nil
+        out = {}
+        @instance.routes.each_value do |r|
           next if r.next_hops.empty? || r.next_hops.any? { |h| h.gateway.nil? }
           hops = r.next_hops.map do |h|
-            out = sr&.out_label(r.dest_s, h)
-            [h.interface, h.gateway, out == IMPLICIT_NULL ? nil : out]
+            label = sr&.out_label(r.dest_s, h)
+            [h.interface, h.gateway, label == IMPLICIT_NULL ? nil : label]
           end
           f = Route.new(r.prefix, r.prefix_len, hops, @metric)
-          [f.kernel_key, f]
-        end.to_h
+          out[f.kernel_key] = f
+          # A Backup has a next hop; Ecmp and Unprotected have none.
+          b = backups&.[](r.dest_s)
+          next unless b.respond_to?(:gateway) && (b.labels.empty? || sr)
+          g = Route.new(r.prefix, r.prefix_len, [[b.interface, b.gateway, b.labels]], backup_metric)
+          out[g.kernel_key] = g
+        end
+        out
       end
 
       # The label routes the router's label table asks for: a swap or a

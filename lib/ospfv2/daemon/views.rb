@@ -102,9 +102,10 @@ module OSPFv2
           rib = r.routes
           rows = f.status(fresh: true).map do |e|
             x = rib[e.key[0, 2]]
-            { prefix: (e.want || e.have).dest_s, state: e.state, error: e.error, metric: e.key[2],
-              want: e.want && fib_hops(e.want), have: e.have && fib_hops(e.have),
-              path_type: x&.path_type, cost: x&.cost, type2_cost: x&.type2_cost }
+            row = { prefix: (e.want || e.have).dest_s, state: e.state, error: e.error, metric: e.key[2],
+                    want: e.want && fib_hops(e.want, backup: e.backup), have: e.have && fib_hops(e.have, backup: e.backup),
+                    path_type: x&.path_type, cost: x&.cost, type2_cost: x&.type2_cost }
+            e.backup ? row.merge(backup: true) : row
           end
           out = base.merge(holding: f.holding?, repairs: f.repairs, last_reconcile: f.last_reconcile&.utc&.iso8601,
                            routes: rows)
@@ -257,7 +258,8 @@ module OSPFv2
       # areas for its levels: per area, the trees and the time the last
       # computation took, and each protected interface with its neighbor,
       # or the network by its show.topology id on a broadcast interface.
-      # +kernel+ is false: no backup is installed yet (step 2b).
+      # +kernel+: whether the backups go into the kernel, which needs the
+      # routes going in and the host's sysctls set (Daemon#apply_ti_lfa).
       def ti_lfa
         on_loop do |r|
           cfg = r&.ti_lfa
@@ -271,7 +273,7 @@ module OSPFv2
             end
             [Core::Addr.to_s(aid), { trees: run.trees, milliseconds: (run.seconds * 1000).round(1), protecting: rows }]
           end
-          { enabled: true, kernel: false, maximum_labels: cfg[:maximum_labels], interfaces: cfg[:interfaces].keys,
+          { enabled: true, kernel: @daemon.fib&.backups_on == true, maximum_labels: cfg[:maximum_labels], interfaces: cfg[:interfaces].keys,
             areas: areas }
         end
       end
@@ -343,9 +345,14 @@ module OSPFv2
 
             def ago(time) = (@daemon.loop.clock.wall - time).floor
 
-      # A pushed label shows as +label+, only where there is one.
-      def fib_hops(route)
-        route.next_hops.map { |i, g, l| { interface: i, gateway: g && Core::Addr.to_s(g) }.merge(l ? { label: l } : {}) }
+      # A pushed label shows as +label+, only where there is one; a TI-LFA
+      # backup's as +labels+, top first, always a list.
+      def fib_hops(route, backup: false)
+        route.next_hops.map do |i, g, l|
+          hop = { interface: i, gateway: g && Core::Addr.to_s(g) }
+          next hop.merge(labels: Array(l)) if backup
+          l ? hop.merge(label: l) : hop
+        end
       end
 
       # A label route's next hops: +out_label+ nil pops.

@@ -167,10 +167,15 @@ module OSPFv2
       # bottom-of-stack bit, TTL 0 for the kernel to fill.
       def stack(label) = [(label << 12) | 0x100].pack('N')
 
-      # The push of +label+ on an IP route's next hop, or nothing.
+      # The push of +label+ on an IP route's next hop, or nothing. A stack,
+      # top first, goes in one MPLS_IPTUNNEL_DST, the bottom-of-stack bit
+      # on its last entry only (RFC 3032 section 2.1), as iproute2's
+      # `encap mpls 18005/17004/16002`.
       def encap(label)
-        return ''.b if label.nil? || label == IMPLICIT_NULL
-        attr(RTA_ENCAP | NLA_F_NESTED, attr(MPLS_IPTUNNEL_DST, stack(label))) +
+        labels = Array(label)
+        return ''.b if labels.empty? || labels == [IMPLICIT_NULL]
+        dst = labels.each_with_index.map { |l, i| [(l << 12) | (i == labels.size - 1 ? 0x100 : 0)].pack('N') }.join
+        attr(RTA_ENCAP | NLA_F_NESTED, attr(MPLS_IPTUNNEL_DST, dst)) +
           attr(RTA_ENCAP_TYPE, [LWTUNNEL_ENCAP_MPLS].pack('S'))
       end
 
@@ -299,11 +304,13 @@ module OSPFv2
         Route.new(prefix, dst_len, hops, metric)
       end
 
-      # The label an IP next hop pushes (RTA_ENCAP's MPLS_IPTUNNEL_DST), or nil.
+      # The label an IP next hop pushes (RTA_ENCAP's MPLS_IPTUNNEL_DST), a
+      # stack of them top first, or nil.
       def pushed(attrs)
         return nil unless attrs[RTA_ENCAP_TYPE]&.unpack1('S') == LWTUNNEL_ENCAP_MPLS && attrs[RTA_ENCAP]
-        dst = attrs(attrs[RTA_ENCAP])[MPLS_IPTUNNEL_DST]
-        dst && dst.unpack1('N') >> 12
+        dst = attrs(attrs[RTA_ENCAP])[MPLS_IPTUNNEL_DST] or return nil
+        labels = dst.unpack('N*').map { _1 >> 12 }
+        labels.size > 1 ? labels : labels.first
       end
 
       def decode_label(body, names)

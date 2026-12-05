@@ -314,6 +314,7 @@ module OSPFv2
       apply_bfd(model.interfaces)
       sync_interfaces
       @instance.ti_lfa = model.ti_lfa
+      apply_ti_lfa(model)
       apply_virtual_links(model.virtual_links)
       @export = model.export
       export_routes
@@ -445,6 +446,24 @@ module OSPFv2
       log(:info, 'SR: label routes go into the kernel') if why.nil? && @mpls_why
       @mpls_why = why
       @fib.labels_on = why.nil?
+    end
+
+    # With TI-LFA and routes going into the kernel, the host must pass
+    # over a route whose link is down (System#ti_lfa). When it cannot,
+    # ospfd says why, once, and the backups are computed and shown only.
+    def apply_ti_lfa(model)
+      return unless @fib
+      names = model.ti_lfa ? model.ti_lfa[:interfaces].keys : []
+      if names.empty?
+        @fib.backups_on = false
+        @ti_lfa_why = nil
+        return
+      end
+      why = @system.ti_lfa(names)
+      log(:warn, "TI-LFA: backups not installed: #{why}; computed and shown only") if why && why != @ti_lfa_why
+      log(:info, 'TI-LFA: backups go into the kernel') if why.nil? && @ti_lfa_why
+      @ti_lfa_why = why
+      @fib.backups_on = why.nil?
     end
 
     def apply_kernel(k)

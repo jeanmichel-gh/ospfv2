@@ -100,6 +100,12 @@ module OSPFv2
           self
         end
 
+        # What the FIB installs: each backup's next hop and labels, by
+        # prefix. Equal when nothing to install changed.
+        def installable
+          @routes.filter_map { |d, b| [d, [b.interface, b.gateway, b.labels]] if b.is_a?(Backup) }.sort.to_h
+        end
+
         # The summaries as plain data, for the event and to tell a change.
         def to_data
           @summaries.map do |s|

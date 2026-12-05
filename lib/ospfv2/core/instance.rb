@@ -95,6 +95,7 @@ module OSPFv2
         @ti_lfa = nil      # { interfaces: { name => :link }, maximum_labels: }
         @ti_lfa_backups = nil
         @ti_lfa_data = nil # the last summaries told in a ti_lfa event
+        @ti_lfa_routes = nil # what of the backups the FIB installs, to tell a change
         @sr_found = []     # findings already announced (sr_finding)
         @labels_pending = false
         @loop = loop
@@ -334,12 +335,12 @@ module OSPFv2
         before = @sr_labels && [@sr_labels.entries, @sr_labels.out_labels]
         @sr_labels = @sr && @opaque ? SrLabels.new(self).build : nil
         after = @sr_labels && [@sr_labels.entries, @sr_labels.out_labels]
-        @route_listeners.each { |l| l.call(Spf::Diff.new([], [], [])) } if notify && before != after
+        backups = compute_backups
+        @route_listeners.each { |l| l.call(Spf::Diff.new([], [], [])) } if notify && (before != after || backups)
         found = @sr_labels&.findings || []
         (found - @sr_found).each { announce_sr_finding(_1) }
         @sr_found = found
         @areas.each_value(&:schedule_origination) if abr? && old != @sr_labels&.sids
-        compute_backups
       end
 
       # TI-LFA (docs/design/ti-lfa.md), or nil for off:
@@ -353,14 +354,24 @@ module OSPFv2
       def ti_lfa=(cfg)
         @ti_lfa = cfg && { interfaces: cfg[:interfaces].dup.freeze,
                            maximum_labels: cfg[:maximum_labels] || TiLfa::MAX_DEPTH }.freeze
-        compute_backups if @running
+        return unless @running
+        @route_listeners.each { |l| l.call(Spf::Diff.new([], [], [])) } if compute_backups
       end
 
       # TI-LFA's backups for this table, after the label table. A ti_lfa
-      # event when what an interface protects changes.
+      # event when what an interface protects changes. True when a
+      # backup's next hop or labels changed, which the FIB installs.
       def compute_backups
         on = @ti_lfa && @sr_labels && !@ti_lfa[:interfaces].empty?
         @ti_lfa_backups = on ? TiLfa::Backups.new(self, **@ti_lfa).compute : nil
+        routes = @ti_lfa_backups&.installable
+        changed = routes != @ti_lfa_routes
+        @ti_lfa_routes = routes
+        announce_ti_lfa
+        changed
+      end
+
+      def announce_ti_lfa
         data = @ti_lfa_backups&.to_data
         return if data == @ti_lfa_data
         @ti_lfa_data = data

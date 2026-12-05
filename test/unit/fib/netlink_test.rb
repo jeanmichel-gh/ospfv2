@@ -58,6 +58,16 @@ class TestFibNetlinkEncoding < Test::Unit::TestCase
            '0600150001000000080005000a000c0224000000050000000c00168008000100046551000600150001000000080005000a000d02'
   }.transform_values { [_1].pack('H*') }
 
+  # A TI-LFA backup's push of three labels, captured the same way on
+  # ospflab (2026-12-05), v0 index 3:
+  #   ip route add 10.255.0.4/32 encap mpls 18005/17004/16002 via 10.0.12.2 dev v0 proto 89 metric 120
+  # One MPLS_IPTUNNEL_DST of three entries, the bottom-of-stack bit on the
+  # last only.
+  STACK = ['02200000fe5900010000000008000100' \
+           '0aff00041400168010000100046550000426c00003e82100' \
+           '0600150001000000' \
+           '080005000a000c0208000600780000000800040003000000'].pack('H*')
+
   A = ->(s) { OSPFv2::Core::Addr.to_i(s) }
   F = OSPFv2::Fib
 
@@ -123,5 +133,27 @@ class TestFibNetlinkEncoding < Test::Unit::TestCase
 
   def test_kernel_reserved_protocol_ids_are_refused
     assert_raise(ArgumentError) { OSPFv2::Fib::Netlink.new(protocol: 2) }
+  end
+
+  # A label stack on an IP route: iproute2's attributes, and read back as
+  # the same stack.
+  def test_a_label_stack_is_iproute2_s
+    nl = mpls
+    attrs = ->(b) { nl.send(:attrs, b.byteslice(12..)).except(OSPFv2::Fib::Netlink::RTA_TABLE) }
+    r = F::Route.new(A['10.255.0.4'], 32, [['v0', A['10.0.12.2'], [18_005, 17_004, 16_002]]], 120)
+    ours = nl.send(:encode, r, hops: true)
+    assert_equal STACK.byteslice(0, 12), ours.byteslice(0, 12)
+    assert_equal attrs.(STACK), attrs.(ours)
+    assert_equal r, nl.send(:decode, STACK, { 3 => 'v0' }, [89])
+  ensure
+    nl&.close
+  end
+
+  # A stack of one is that label, an empty one none: a route compares
+  # equal to the kernel's dump however it was built.
+  def test_a_stack_of_one_is_its_label
+    hop = ->(l) { F::Route.new(1, 32, [['v0', 2, l]], 120).next_hops[0][2] }
+    assert_equal [17_004, nil, [1, 2]], [hop.([17_004]), hop.([]), hop.([1, 2])]
+    assert_equal 'via 0.0.0.2 v0 push 1/2', F::Route.new(1, 32, [['v0', 2, [1, 2]]], 120).hops_s
   end
 end

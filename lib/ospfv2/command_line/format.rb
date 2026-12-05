@@ -424,8 +424,13 @@ module OSPFv2
       end
 
       # The kernel metric, when it is not the configured one (a metric
-      # change under way, routes held from before a restart).
+      # change under way, routes held from before a restart). A TI-LFA
+      # backup says so, with the labels it pushes.
       def kernel_metric_note(f, r)
+        if r['backup']
+          labels = (r['have'] || r['want'] || []).flat_map { _1['labels'] || [] }
+          return ", TI-LFA backup, kernel metric #{r['metric']}#{labels.empty? ? '' : ", push #{labels.join('/')}"}"
+        end
         r['metric'] && r['metric'] != f['metric'] ? ", kernel metric #{r['metric']}" : ''
       end
 
