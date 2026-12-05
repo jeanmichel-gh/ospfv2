@@ -1,8 +1,8 @@
 # TI-LFA in ospfd
 
-Status: draft, 2026-12-03, for the owner's approval. No code until it
-is approved. The open questions at the end each carry a recommended
-answer.
+Status: approved by the owner, merged in #85 (2026-12-04). The open
+questions at the end keep their recommended answers until the owner
+changes them. Step 1 is built, below.
 
 This is step 6 of `docs/design/sr-ospf.md`, left there for "a spec of
 its own", and step 10 of `docs/design/flex-algo.md`, TI-LFA per
@@ -724,6 +724,35 @@ One topic each, in ospfv2 unless said, in this order:
 1. **The graph and the computation.** `core/ti_lfa/graph.rb` with
    `from_area`, `core/ti_lfa.rb`; Figures 1 and 2, the property test,
    the graph's tests. No configuration, nothing installed.
+
+   As built:
+   - `Spf.links` gives each two-way link of an area as
+     `Spf::Calculation` reads it, so the graph's trees are SPF's.
+     `TiLfa::Graph.from_area` builds on it; `read_adj_sids` reads the
+     extended link Adj-SIDs, B clear only; `from_instance` adds the
+     Node-SIDs from the label table and our own Adj-SIDs from the
+     instance.
+   - Parallel point-to-point links are separate links, keyed by link
+     data, and paired by the stub subnet both ends hold.
+   - A failure is a set of edges, so a node failure over a broadcast
+     network takes our link to the network too (question 4's answer).
+     A first hop over a network is the router past it, `via` the
+     network.
+   - `costed_out` is checked on the repair's path, at 0xFFFF.
+   - **Two bugs of the port, found by the property test with
+     networks.** A network's links to its routers cost 0, so a router
+     can be settled before an equal-cost parent through a network, and
+     isisd's graph then drops that parent. And P-space and Q-space were
+     decided in order of distance, where a router and the network
+     before it tie. The graph now keeps an equal-cost parent of a node
+     already settled, and decides each node after all its parents. The
+     same code is in isisd's `Spf::Graph`, where a LAN's pseudonode
+     links also cost 0; this pull request does not change isis.
+   - Tests: `test/unit/core/ti_lfa_test.rb` (Figures 1 and 2, each case,
+     each reason, networks, parallel links, and the property on 300
+     random graphs with networks and parallel links) and
+     `test/unit/core/ti_lfa_graph_test.rb` (LSAs, Adj-SIDs, and a ring
+     of four real routers on the fake clock).
 2. **Link protection**, in three, as isisd's:
    - 2a. The statements, `Backups` after each SPF, `backup` in
      `show.routes` and `show.labels`, `show.ti_lfa`, the `ti_lfa` event,
