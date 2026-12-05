@@ -77,8 +77,9 @@ core/                the router. instance.rb is one router; interface,
                      kept), router_information.rb the RI LSA's,
                      extended.rb the extended prefix and link LSAs';
                      link_attributes.rb, a link's attributes for
-                     flex-algo, read from its ASLA; ti_lfa.rb and
-                     ti_lfa/graph.rb, TI-LFA's repairs (RFC 9855)
+                     flex-algo, read from its ASLA; ti_lfa.rb,
+                     ti_lfa/graph.rb and ti_lfa/backups.rb, TI-LFA's
+                     repairs and each route's backup (RFC 9855)
 fault.rb             OSPFv2::Fault: opaque, SR and flex-algo LSAs wrong on purpose,
                      one per Validation rule; the simulator floods them
 fib.rb, fib/         routes into the kernel: Manager decides, a backend
@@ -188,7 +189,7 @@ others the code cites:
 | 9492, 7471, 7308, 4203 | link attributes per application (ASLA), delay, extended admin groups, SRLG; with 3630's admin group and TE metric | `core/extended.rb`, `core/opaque_detail.rb`, `dissect.rb` |
 | 4915 | multi-topology metrics | `ie/`, `lsa/external.rb` |
 | 1071 | the packet checksum | `core/wire.rb`, `core/auth.rb` |
-| 9855, 5286, 6987 | TI-LFA; LFA's broadcast and costed-out cases; MaxLinkMetric | `core/ti_lfa.rb`, `core/ti_lfa/graph.rb` |
+| 9855, 5286, 6987 | TI-LFA; LFA's broadcast and costed-out cases; MaxLinkMetric | `core/ti_lfa.rb`, `core/ti_lfa/graph.rb`, `core/ti_lfa/backups.rb` |
 
 Also cited in passing: RFC 1583 (the compatibility flag), RFC 1793
 (DoNotAge), RFC 4811 (the DD R bit, ignored), RFC 3623 and 4970 (opaque
@@ -475,7 +476,7 @@ them. The build order:
 | 3 | Extended prefix and link LSAs (RFC 7684) | Done, #71: codec and reading; origination is step 4's |
 | 4 | SR-MPLS (RFC 8665): SIDs, the label table, label routes by netlink | Done: configuration and origination (#72), `show.database` detail for opaque LSAs (#73), calculation and API (#74), forwarding (#75) |
 | 5 | The simulator sends SR LSAs | Done, #76 |
-| 6 | TI-LFA | Its own spec, `docs/design/ti-lfa.md`, approved (#85); step 1 built |
+| 6 | TI-LFA | Its own spec, `docs/design/ti-lfa.md`, approved (#85); step 1 built (#87), 2a built |
 | 8 | The labs: `ospf-sr` (main), `ospf-sr-frr` (interop), `test/lab/sr_test.sh` and CI's `sr` job | Done, #77; the kernel label test in the `sr` job, #79 |
 
 The dissector's RI and extended LSA TLVs, each with its `key`, are #80
@@ -499,8 +500,11 @@ The build follows `docs/design/flex-algo.md`, "Pull requests".
 ### TI-LFA in ospfd, P3 for OSPF
 
 Specified in `docs/design/ti-lfa.md` (approved, #85, 2026-12-04).
-Step 1 is built: the graph and the computation, `core/ti_lfa.rb` and
-`core/ti_lfa/graph.rb`, with nothing configured or installed yet. It ports isisd's graph and computation, reads
+Step 1 is built (#87): the graph and the computation, `core/ti_lfa.rb`
+and `core/ti_lfa/graph.rb`. Step 2a is built: the statements, each
+route's backup (`core/ti_lfa/backups.rb`), `show.ti_lfa`, the `ti_lfa`
+event and ospf-cli's forms. Nothing is installed yet (2b), and carrier
+loss does not yet kill the neighbors (2c). It ports isisd's graph and computation, reads
 OSPF's areas, network vertices and extended link Adj-SIDs, and installs
 IP backups in the kernel as isisd does. It holds flex-algo's step 10,
 TI-LFA per algorithm. FRR 10.7.1's ospfd, measured there, gives repair

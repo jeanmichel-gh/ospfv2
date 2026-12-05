@@ -238,6 +238,16 @@ module OSPFv2
                   leaf 'ipv4-index', Schema.hint(T.range(0, 1_048_559), '<index>'), help: 'Index in the SRGB'
                 end
               end
+              # Junos's [edit protocols ospf backup-spf-options], the three
+              # statements TI-LFA takes (docs/design/ti-lfa.md,
+              # "Configuration"). maximum-labels is ospfd's range: Junos's is
+              # 2 to 5, default 3, which would refuse RFC 9855 Figure 1's four.
+              container 'backup-spf-options', help: 'Backup paths for the routes the protected interfaces carry' do
+                flag 'use-post-convergence-lfa', help: 'TI-LFA (RFC 9855): backups along the post-convergence path'
+                flag 'use-source-packet-routing', help: 'Backups as SR label stacks (source-packet-routing)'
+                leaf 'maximum-labels', Schema.hint(T.range(2, 30), '<2..30>'),
+                     help: 'Most labels a backup pushes (default 30, the most the kernel takes)'
+              end
               list 'area', key: AREA, help: 'OSPF area' do
                 container 'virtual-link', help: 'Virtual links to area border routers (backbone only)' do
                   list 'neighbor-id', key: IPV4, help: 'Router id of the other end' do
@@ -273,6 +283,9 @@ module OSPFv2
                   flag 'mtu-ignore', help: 'Do not check the neighbor MTU'
                   flag 'passive', help: 'Advertise the subnet, form no adjacency'
                   flag 'no-adjacency-sid', help: 'Send no Adj-SID for the neighbors here (source-packet-routing)'
+                  # Junos's: TI-LFA for the neighbors here. Link protection;
+                  # node-protection under it comes with step 3.
+                  container 'post-convergence-lfa', help: 'TI-LFA link protection for the routes through here (RFC 9855)'
                   # Link attributes for flex-algo (RFC 9492), sent in ASLA
                   # with X (source-packet-routing). ospfd's own leaves:
                   # Junos's OSPF pages for them could not be read

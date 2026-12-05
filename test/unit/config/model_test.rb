@@ -184,4 +184,39 @@ class TestConfigModel < Test::Unit::TestCase
     refute m.interfaces['lo'].key?(:bfd)
     assert_include m.warnings, 'interface lo: passive, so bfd-liveness-detection has no neighbor to run on'
   end
+
+  # TI-LFA, docs/design/ti-lfa.md "Configuration": Junos's statements.
+  BSO = 'set protocols ospf backup-spf-options'
+  PCL = 'set protocols ospf area 0 interface eth1 post-convergence-lfa'
+
+  def test_post_convergence_lfa
+    m = model("#{SPR} node-segment ipv4-index 1", "#{BSO} use-post-convergence-lfa",
+              "#{BSO} use-source-packet-routing", PCL, 'set protocols ospf area 0 interface eth2')
+    assert_equal({ interfaces: { 'eth1' => :link }, maximum_labels: 30 }, m.ti_lfa)
+    m = model(SPR, "#{BSO} use-post-convergence-lfa", "#{BSO} use-source-packet-routing", "#{BSO} maximum-labels 5", PCL)
+    assert_equal 5, m.ti_lfa[:maximum_labels]
+    assert_nil model(SPR, "#{BSO} use-post-convergence-lfa").ti_lfa, 'no interface asks for it'
+  end
+
+  # As Junos, a commit without backup-spf-options is refused, by name;
+  # and without SR, whose labels the backups are.
+  def test_post_convergence_lfa_needs_its_options
+    e = errors('set routing-options router-id 1.1.1.1', PCL)
+    assert_include e, 'interface eth1: post-convergence-lfa needs backup-spf-options use-post-convergence-lfa'
+    assert_include e, 'interface eth1: post-convergence-lfa needs backup-spf-options use-source-packet-routing'
+    assert_include e, "interface eth1: post-convergence-lfa needs source-packet-routing: TI-LFA's backups are SR labels"
+  end
+
+  def test_maximum_labels_range
+    t = Tree.new
+    assert_match(/not within range \(2..30\)/, t.load("#{BSO} maximum-labels 31").join)
+    assert_match(/not within range \(2..30\)/, t.load("#{BSO} maximum-labels 1").join)
+  end
+
+  def test_post_convergence_lfa_on_a_passive_interface_is_a_warning
+    m = model(SPR, "#{BSO} use-post-convergence-lfa", "#{BSO} use-source-packet-routing",
+              'set protocols ospf area 0 interface lo passive', 'set protocols ospf area 0 interface lo post-convergence-lfa')
+    assert_equal({}, m.ti_lfa[:interfaces])
+    assert_include m.warnings, 'interface lo: passive, so post-convergence-lfa has no neighbor to protect'
+  end
 end

@@ -79,7 +79,11 @@ module OSPFv2
         on_loop do |r|
           next { routes: [], routers: [] } unless r
           t = r.route_table
-          { routes: t.routes.values.sort_by { |x| [x.prefix, x.prefix_len] }.map { |x| route(x, r.sr_labels).merge(spf_run: r.spf_run_of_route(x.dest_s)) },
+          backups = r.ti_lfa_backups&.routes || {}
+          { routes: t.routes.values.sort_by { |x| [x.prefix, x.prefix_len] }.map do |x|
+            row = route(x, r.sr_labels).merge(spf_run: r.spf_run_of_route(x.dest_s))
+            (b = backups[x.dest_s]) ? row.merge(backup_fields(r, b)) : row
+          end,
             routers: t.routers.values.sort_by { |x| [x.prefix, x.area || 0] }.map do |x|
               route(x).merge(router_id: Core::Addr.to_s(x.prefix), abr: x.tag[:abr], asbr: x.tag[:asbr])
             end }
@@ -210,9 +214,11 @@ module OSPFv2
       def labels
         on_loop do |r|
           t = r&.sr_labels or next []
+          backups = r.ti_lfa_backups&.labels || {}
           t.entries.values.sort_by(&:label).map do |e|
-            { label: e.label, kind: e.kind.to_s, fec: e.fec, op: e.op.to_s,
-              next_hops: e.next_hops.map { |h| { address: h[:address], interface: h[:interface], label: h[:out_label] } } }
+            row = { label: e.label, kind: e.kind.to_s, fec: e.fec, op: e.op.to_s,
+                    next_hops: e.next_hops.map { |h| { address: h[:address], interface: h[:interface], label: h[:out_label] } } }
+            (b = backups[e.label]) ? row.merge(backup_fields(r, b)) : row
           end
         end
       end
@@ -247,7 +253,54 @@ module OSPFv2
         end
       end
 
+      # TI-LFA (docs/design/ti-lfa.md, "The API"), isisd's shape with
+      # areas for its levels: per area, the trees and the time the last
+      # computation took, and each protected interface with its neighbor,
+      # or the network by its show.topology id on a broadcast interface.
+      # +kernel+ is false: no backup is installed yet (step 2b).
+      def ti_lfa
+        on_loop do |r|
+          cfg = r&.ti_lfa
+          next { enabled: false } unless cfg && !cfg[:interfaces].empty?
+          b = r.ti_lfa_backups
+          areas = (b&.areas || {}).to_h do |aid, run|
+            rows = b.summaries.select { _1.area == aid }.map do |s|
+              { interface: s.interface, neighbor: s.neighbor ? Core::Addr.to_s(s.neighbor) : node_name(r, [:network, s.network]),
+                mode: s.mode.to_s, protected: s.protected, ecmp: s.ecmp, fallback: s.fallback,
+                unprotected: s.unprotected.sort.to_h.transform_keys(&:to_s), algorithm: 0 }
+            end
+            [Core::Addr.to_s(aid), { trees: run.trees, milliseconds: (run.seconds * 1000).round(1), protecting: rows }]
+          end
+          { enabled: true, kernel: false, maximum_labels: cfg[:maximum_labels], interfaces: cfg[:interfaces].keys,
+            areas: areas }
+        end
+      end
+
       private
+
+      # A route's or a label's backup (TiLfa::Backups) as fields: +backup+,
+      # its next hop, labels top first, the repair's case, path, P and Q;
+      # or { ecmp: true }; or +unprotected+ and why. As isisd's.
+      def backup_fields(r, b)
+        case b
+        when Core::TiLfa::Backups::Backup
+          rep = b.repair
+          name = ->(node) { node_name(r, node) }
+          out = { address: Core::Addr.to_s(b.gateway), interface: b.interface, labels: b.labels, case: rep.case.to_s,
+                  protects: b.protects.to_s, path: rep.path.map(&name), p: name.(rep.p), q: name.(rep.q) }
+          { backup: b.fallback ? out.merge(fallback: true) : out }
+        when Core::TiLfa::Backups::Ecmp then { backup: { ecmp: true } }
+        else { unprotected: b.reason.to_s }
+        end
+      end
+
+      # A graph node as the API names it: a router by its ID, a network as
+      # show.topology does, "DR-router-ID:DR-address".
+      def node_name(r, node)
+        return Core::Addr.to_s(node[1]) if node[0] == :router
+        dr = r.areas.each_value.lazy.map { |a| a.lsdb.live.find { _1.type == 2 && _1.ls_id == node[1] } }.find(&:itself)
+        dr ? "#{Core::Addr.to_s(dr.advr)}:#{Core::Addr.to_s(node[1])}" : Core::Addr.to_s(node[1])
+      end
 
       def on_loop(&block)
         @daemon.loop.call { block.call(@daemon.instance) }

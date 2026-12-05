@@ -21,7 +21,7 @@ module OSPFv2
       MAX_QUEUE = 10_000
 
       KINDS = %w[neighbor interface dr drop spf spf_skipped routes topology lsa router virtual_link bfd commit log
-                 sr_finding].freeze
+                 sr_finding ti_lfa].freeze
 
       attr_reader :seq
 

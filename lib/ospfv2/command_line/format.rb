@@ -30,6 +30,8 @@ module OSPFv2
         when :statistics then statistics(data)
         when :segment_routing then segment_routing(data)
         when :labels then labels(data)
+        when :ti_lfa then ti_lfa(data)
+        when :backups then backups(data)
         when :routes
           style == :ios ? ios_routes(data) : junos_routes(data, detail)
         when :fib then style == :ios ? ios_fib(data) : junos_fib(data)
@@ -558,6 +560,47 @@ module OSPFv2
                           i.zero? ? r['kind'] : '', i.zero? ? r['fec'] : '', h['interface'] || '-', h['address'] || '-',
                           h['label'] == 3 ? 'pop' : (h['label'] || '-'))
           end
+        end
+        out.join("\n")
+      end
+
+      # ---- TI-LFA ----
+
+      # "show ospf backup coverage", "show ip ospf fast-reroute
+      # prefix-summary": per area, each protected interface.
+      def ti_lfa(t)
+        return 'TI-LFA is off' unless t['enabled']
+        out = ["TI-LFA, link protection, at most #{t['maximum_labels']} labels; " \
+               "backups #{t['kernel'] ? 'in the kernel' : 'computed, not installed'}"]
+        widths = [10, 22, 5, -9, -5, 0]
+        t['areas'].each do |area, a|
+          out << '' << "Area #{area}: #{a['trees']} trees, #{ms(a['milliseconds'])} ms"
+          out << row(%w[Interface Neighbor Mode Protected ECMP Unprotected], widths)
+          a['protecting'].each do |p|
+            why = p['unprotected'].map { |k, v| "#{v} #{k}" }.join(', ')
+            out << row([p['interface'], p['neighbor'], p['mode'], p['protected'], p['ecmp'], why.empty? ? '-' : why], widths)
+          end
+        end
+        out.join("\n")
+      end
+
+      # "show ospf backup spf", "show ip ospf rib": each route TI-LFA
+      # covers, with its backup, or why it has none.
+      def backups(data)
+        rows = data['routes'].select { _1['backup'] || _1['unprotected'] }
+        return 'No route has a TI-LFA backup' if rows.empty?
+        widths = [18, 15, 10, 20, 0]
+        out = [row(['Prefix', 'Backup via', 'Interface', 'Labels', 'Repair'], widths)]
+        rows.each do |r|
+          b = r['backup']
+          out << if b.nil? then row([r['prefix'], "unprotected: #{r['unprotected']}"], [18, 0])
+                 elsif b['ecmp'] then row([r['prefix'], 'another primary next hop (ECMP)'], [18, 0])
+                 else
+                   labels = b['labels'].empty? ? '-' : b['labels'].join(' ')
+                   repair = "#{b['case']}, P #{b['p']}, Q #{b['q']}#{b['fallback'] ? ', fallback' : ''}"
+                   row([r['prefix'], b['address'], b['interface'], labels, repair], widths)
+                 end
+          out << "  path #{b['path'].join(' ')}" if b && b['path']
         end
         out.join("\n")
       end
