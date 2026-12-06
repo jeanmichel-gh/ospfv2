@@ -23,24 +23,11 @@ require_relative '../support/ti_lfa_lab'
 class TestFrrTiLfa < Test::Unit::TestCase
   ON_REAL_ROUTERS = OSPFv2::Fault.ti_lfa_names - %i[ti_lfa_one_way ti_lfa_two_adj_sids]
 
-  # Where the core on real routers answers other than the entry, and why.
-  #
-  # ti_lfa_lan_adj_sid: B and D are both DROthers on M, so their neighbor
-  # state stays 2-Way (RFC 2328 10.4), and ospfd sends LAN Adj-SIDs to Full
-  # neighbors only (docs/design/sr-ospf.md, "As built, pull request 4").
-  # RFC 8665 7.4.2 lets a router send one to a DR-OTHER ("MAY also
-  # advertise a LAN Adjacency SID for other neighbors"), and the entry
-  # assumes B does. Without it the repair has no label for B to D.
-  # Measured 2026-12-06: B's Adj-SIDs go to A and C, D is 2-Way.
-  CORE = { ti_lfa_lan_adj_sid: { unprotected: :no_sid } }.freeze
-
   # What the core shows for an entry: the RFC's repair with 7.1's last
   # label; ECMP; or why not. Under node protection a repair too deep
   # falls back to the link's (core/ti_lfa/backups.rb): for ti_lfa_too_deep,
   # A0, whose own way to D avoids the link S-F.
   def self.core_expects(entry)
-    return CORE.fetch(entry[:name]) if CORE.key?(entry[:name])
-
     e = entry[:expect]
     return { first_hop: 'A0', case: :neighbor, segments: [[:node, 'D']], fallback: true } if e[:unprotected] == :too_deep
     return { unprotected: e[:unprotected] } if e[:unprotected]

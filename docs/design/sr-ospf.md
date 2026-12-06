@@ -622,7 +622,11 @@ set protocols ospf area 0.0.0.0 interface eth1 no-adjacency-sid
 - **Adj-SIDs follow the router-LSA's links**, so each extended link
   LSA matches a link there (RFC 7684 section 3.1): on point-to-point,
   one per full neighbor; on a transit link, an Adj-SID to the DR and a
-  LAN Adj-SID for each other full neighbor. 7.4.1 says 2-Way or above;
+  LAN Adj-SID for each other full neighbor (since 2026-12-06, each other
+  neighbor at 2-Way or above: DROthers "maintain 2-Way adjacency state
+  with each other and are directly reachable", RFC 8665 7.4.2, and
+  TI-LFA needs the label to cross a network between two of them;
+  ti-lfa.md question 12). 7.4.1 says 2-Way or above;
   a point-to-point neighbor has no router-LSA link below Full, so Full
   it is. A label from the SRLB is kept while the adjacency lives and
   let go after; the lowest free one is taken. V and L set, B and P

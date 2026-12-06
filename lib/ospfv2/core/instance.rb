@@ -679,6 +679,12 @@ module OSPFv2
 
       def neighbor_changed(nbr, old, new)
         nbr.iface.forget(nbr) if new == :down
+        # A LAN Adj-SID goes to a neighbor at 2-Way or above (Area#sr_links),
+        # so crossing 2-Way on a network changes our extended link LSA.
+        if !nbr.iface.p2p? && !nbr.iface.virtual? && (Neighbor::RANK[old] >= Neighbor::RANK[:two_way]) !=
+                                                     (Neighbor::RANK[new] >= Neighbor::RANK[:two_way])
+          nbr.iface.area.schedule_origination
+        end
         if old == :full || new == :full
           # Our Adj-SIDs follow the router-LSA's links (Area#sr_specs).
           nbr.iface.area.schedule_origination

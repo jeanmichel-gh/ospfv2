@@ -117,6 +117,35 @@ class TestCoreSrOrigination < Test::Unit::TestCase
     assert_equal [1, ['1.1.1.1']], [bdr[:adj_sids].size, bdr[:lan_adj_sids].map { _1[:neighbor] }]
   end
 
+  # Two DROthers stay 2-Way (RFC 2328 10.4), yet each sends the other a
+  # LAN Adj-SID: they "maintain 2-Way adjacency state with each other and
+  # are directly reachable" (RFC 8665 section 7.4.2). It goes when the
+  # neighbor does. TI-LFA needs it for a repair that crosses a network
+  # between two DROthers (docs/design/ti-lfa.md, question 12).
+  def test_a_lan_adj_sid_to_another_drother
+    lan = @lab.segment
+    @a = @lab.router('1.1.1.1', [lan, '10.0.0.1/24', { priority: 1 }])
+    @d = @lab.router('4.4.4.4', [lan, '10.0.0.4/24', { priority: 1 }])
+    @b = @lab.router('2.2.2.2', [lan, '10.0.0.2/24', { priority: 2 }])
+    @c = @lab.router('3.3.3.3', [lan, '10.0.0.3/24', { priority: 3 }])
+    [@a, @b, @c, @d].each_with_index { |r, i| sr(r, i + 1) }
+    @lab.start
+    lan_of = ->(r, of) { (links(r, of).first || {})[:lan_adj_sids].to_a.map { _1[:neighbor] }.sort }
+    ok = @lab.run_until(120) do
+      @lab.full?(@a, @c) && @lab.full?(@d, @c) && lan_of.(@c, '1.1.1.1') == %w[2.2.2.2 4.4.4.4] &&
+        lan_of.(@c, '4.4.4.4') == %w[1.1.1.1 2.2.2.2]
+    end
+    assert ok, "a's: #{lan_of.(@c, '1.1.1.1')}, d's: #{lan_of.(@c, '4.4.4.4')}"
+    assert_equal :two_way, @lab.neighbor(@a, '4.4.4.4').state, 'never adjacent'
+    assert_equal 1, links(@c, '1.1.1.1').first[:adj_sids].size, 'the Adj-SID to the DR'
+    label = links(@c, '1.1.1.1').first[:lan_adj_sids].find { _1[:neighbor] == '4.4.4.4' }&.dig(:sid)
+    hop = @a.sr_labels.entries[label] or flunk "no label #{label.inspect} in a's table"
+    assert_equal [:pop, :adj_sid, '4.4.4.4', '10.0.0.4'], [hop.op, hop.kind, hop.fec, hop.next_hops.first[:address]]
+    @d.stop
+    assert @lab.run_until(120) { lan_of.(@c, '1.1.1.1') == %w[2.2.2.2] }, 'withdrawn with the neighbor'
+    assert_nil @a.sr_labels.entries[label]
+  end
+
   def test_sr_off_flushes_them
     pair
     assert @lab.run_until(30) { @b.extended_prefixes(0)['1.1.1.1'] && links(@b, '1.1.1.1').any? }

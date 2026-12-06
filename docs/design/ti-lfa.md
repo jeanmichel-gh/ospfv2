@@ -1029,8 +1029,10 @@ One topic each, in ospfv2 unless said, in this order:
        "MAY also advertise a LAN Adjacency SID for other neighbors (e.g.,
        Backup Designated Router, DR-OTHER, etc.)". The entry assumes B
        does. Measured 2026-12-06: B's Adj-SIDs go to A and to C, the DR.
-       The test holds the core to `no_sid` until the owner decides
-       whether ospfd sends LAN Adj-SIDs to 2-Way neighbors (question 12).
+       The owner answered question 12 yes (2026-12-06): ospfd now sends a
+       LAN Adj-SID to each neighbor at 2-Way or above on a network, in its
+       own pull request, and the entry gives the RFC's repair on real
+       routers.
      - Sabotaged, each failed: the labels reversed; node protection
        configured as link.
    - 5b. FRR as point-to-point PLR and as a bystander, its answers
@@ -1121,4 +1123,5 @@ Each with the recommended answer.
     that must cross a network between two DROthers has no label, and
     `ti_lfa_lan_adj_sid` is `no_sid` on real routers. *Recommended:
     yes*, in its own pull request, since it changes what sr-ospf.md
-    built. Whether FRR sends them is measured in 5b.
+    built. Whether FRR sends them is measured in 5b. **Answered yes by
+    the owner, 2026-12-06**; built in its own pull request.
