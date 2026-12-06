@@ -182,7 +182,7 @@ class TestLsaRouter < Test::Unit::TestCase
     
   end
 
-  def test_lookup
+  def test_delete_by_lookup
     rlsa = Router.new()
     rlsa << RouterLink.new_point_to_point(:link_id=>'1.1.1.1', :link_data=>'255.255.255.255', :metric=>11)
     rlsa << RouterLink.new_point_to_point(:link_id=>'1.1.1.2', :link_data=>'255.255.255.255', :metric=>12)

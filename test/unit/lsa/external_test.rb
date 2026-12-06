@@ -63,7 +63,8 @@ class TestLsaExternal < Test::Unit::TestCase
    assert_equal 2, AsExternal.count
   end
   
-  def test_add_mt
+  # An MT metric is keyed by :mt_id (MtExternalRoute); :id is refused.
+  def test_add_mt_without_mt_id
     h_lsa = {
       :advertising_router=>"1.1.1.1", :network => '10.0.0.0/24',
       :forwarding_address => "1.2.3.0",
@@ -73,15 +74,16 @@ class TestLsaExternal < Test::Unit::TestCase
     }
     ext = OSPFv2::AsExternal.new(h_lsa)
     
-    ext << {
-      :id=>20,
-      :forwarding_address => "1.2.3.0",
-      :metric => 20,
-      :type => :e2,
-      :tag=> 255
-    }
-        
-    puts ext
+    e = assert_raise(ArgumentError) do
+      ext << {
+        :id=>20,
+        :forwarding_address => "1.2.3.0",
+        :metric => 20,
+        :type => :e2,
+        :tag=> 255
+      }
+    end
+    assert_equal 'MT-ID not set!', e.message
   end
 
   def test_add_mt
