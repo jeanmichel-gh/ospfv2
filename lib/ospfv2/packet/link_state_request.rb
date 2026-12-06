@@ -97,7 +97,8 @@ module OSPFv2
     end
     
     def <<(req)
-      @request << req
+      @requests << req
+      self
     end
     
     def encode
