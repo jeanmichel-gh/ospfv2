@@ -206,6 +206,24 @@ class TestWebServer < Test::Unit::TestCase
     refute(@sim.ls_db.lookup(:router, '1.1.1.1', '1.1.1.1').links.any? { _1.router_link_type.to_i == 1 && _1.link_id.to_ip == '10.255.0.1' })
   end
 
+  # Fault::BEHAVIOURS (docs/design/ti-lfa.md, step 4c).
+  def test_behave_and_stop
+    row = JSON.parse(post('/api/behave', '{"name":"stale_lsa","router":"r1c2"}')[2])
+    assert_equal ['stale_lsa', 'RFC 2328 16.1 (2)(b), 14', '0.1.0.2'], row.values_at('behaviour', 'rfc', 'router_id')
+    faults = JSON.parse(get('/api/faults')[2])
+    assert_equal OSPFv2::Fault.behaviour_names.map(&:to_s), faults['behaviours'].map { _1['name'] }
+    assert_equal({ 'router' => 'r1c2' }, faults.dig('behaviour', 'params'))
+    assert_match(/behaviour stale_lsa runs/, post('/api/behave', '{"name":"stale_lsa","router":"r1c1"}')[2])
+    assert_equal({ 'stopped' => 'stale_lsa' }, JSON.parse(post('/api/behave/stop')[2]))
+    assert_nil JSON.parse(get('/api/faults')[2])['behaviour']
+  end
+
+  def test_a_bad_behave
+    assert_match(/name is required, one of flap, stale_lsa, srgb_change/, post('/api/behave', '{}')[2])
+    assert_equal 400, post('/api/behave', '{"name":"bogus"}')[0]
+    assert_match(/stale_lsa needs router/, post('/api/behave', '{"name":"stale_lsa"}')[2])
+  end
+
   def test_a_fault_with_no_adjacency_is_not_sent
     assert_equal false, JSON.parse(post('/api/fault', '{"case":"tlv_overrun"}')[2])['sent']
   end

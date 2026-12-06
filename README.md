@@ -179,7 +179,9 @@ The dashboard listens on 127.0.0.1 unless you pass an address. The JSON API behi
 | POST | `/api/fault` | floods one LSA of the fault catalog (`OSPFv2::Fault`), from the simulator's router ID or `router`: `{"case":"sid_label_range_zero","router":"10.255.0.7"}`. It answers the finding the entry makes, what the RFC expects, its text and whether it was sent |
 | POST | `/api/fault` | with a TI-LFA topology as `case` (`{"case":"ti_lfa_figure_1"}`), floods the whole area of `OSPFv2::Fault::TI_LFA_TOPOLOGIES` behind the simulator, its PLR linked to it at metric 1. It answers the entry: `plr`, `failure`, `destination`, `expect`. The next replaces it |
 | POST | `/api/fault/clear` | flushes every fault LSA sent, at MaxAge, and a topology's link |
-| GET | `/api/faults` | the catalog, the TI-LFA `topologies`, and the fault LSAs sent and not cleared |
+| POST | `/api/behave` | runs a behaviour of `OSPFv2::Fault::BEHAVIOURS`, by `name` with its parameters: `flap` (`count`, `down`, `up`: the simulator's hellos stopped and sent again), `stale_lsa` (`router`: its neighbors drop their links to it, its own LSAs left as they were), `srgb_change` (`router`, `start`: its SRGB moved). It answers the entry, its parameters and what it changed. One at a time |
+| POST | `/api/behave/stop` | ends the behaviour and undoes it |
+| GET | `/api/faults` | the catalog, the TI-LFA `topologies`, the `behaviours` and the one running, and the fault LSAs sent and not cleared |
 
 POST requests need an `X-OSPFv2: 1` header. It stops other web pages from driving the
 simulator through your browser.

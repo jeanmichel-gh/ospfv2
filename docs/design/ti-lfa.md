@@ -957,6 +957,42 @@ One topic each, in ospfv2 unless said, in this order:
        `sr_test.rb`: `adj_sids: 2`.
    - 4c. `/api/behave` and its three behaviours: `flap`, `stale_lsa`,
      `srgb_change`.
+
+     As built:
+     - `lib/ospfv2/fault/behaviours.rb`: `Fault::BEHAVIOURS`, in isis's
+       shape: name, what the simulator does, RFC, what the RFC expects,
+       parameters and the required ones. `Simulator#behave` runs one at a
+       time; `behave_stop` ends it and undoes it. `POST /api/behave`
+       takes `name` and the parameters, `POST /api/behave/stop` ends it,
+       `GET /api/faults` lists them and the one running.
+     - `flap`: the simulator's neighbor stopped for `down` seconds, so it
+       sends nothing and the router's InactivityTimer fires (RFC 2328
+       10.2, 10.3), then started for `up`, `count` times, on one thread
+       as the link flap is. `down` defaults to the RouterDeadInterval and
+       one HelloInterval, `up` to the RouterDeadInterval, from the hellos
+       it sends.
+     - `stale_lsa`: a topology router. The far end of each of its up
+       links drops it from its router-LSA; its own LSAs are not sent
+       again (`reoriginate` skips them) nor refreshed (the LSDB's
+       `stale` set), and the simulator takes the router's flush of them
+       at MaxAge (RFC 2328 14) where it would otherwise go past it (13.4).
+       Its links, its LSAs and `flush_all` are refused until it stops.
+       The simulator's own router is refused: stopping the neighbor is
+       that case.
+     - `srgb_change`: a router's RI LSA with the SRGB moved to `start`,
+       100000 up by default, its size kept, inside 16 to 1048575 and off
+       the SRLB (RFC 8665 section 3.2). The simulator's own router is
+       allowed, so a route's out label through it moves.
+     - The topology routers only, not a TI-LFA topology's: those are fault
+       LSAs, flooded as built (4b).
+     - Tests: `test/unit/sim/behave_test.rb`, what the simulator sends;
+       `test/integration/behave_test.rb`, a router core beside it, which
+       loses r1c2's route while it is stale, reads the moved SRGB and its
+       out label, and loses and gets back the adjacency. `server_test.rb`:
+       the API. Sabotaged, each failed a test: stale LSAs sent again,
+       refreshed, or sent past their flush; the far ends kept; a stale
+       router's links allowed; the RI's sequence floor dropped; hellos
+       never stopped.
 5. **FRR**: the topologies in network namespaces against FRR 10.2.1
    and 10.7.1, as bystander and as point-to-point PLR, their tables
    recorded; the packets at the PLR.

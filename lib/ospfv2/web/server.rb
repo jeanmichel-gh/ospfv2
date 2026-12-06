@@ -108,6 +108,15 @@ module OSPFv2
           s.send(:json, 200, s.sim.fault(p['case'], router: p['router']))
         end,
         %w[POST /api/fault/clear] => ->(s, _q, _b) { s.send(:json, 200, s.sim.fault_clear) },
+        # Fault::BEHAVIOURS, docs/design/ti-lfa.md step 4c: { name:, and
+        # its parameters }.
+        %w[POST /api/behave] => lambda do |s, _q, b|
+          p = s.send(:body, b)
+          raise ArgumentError, "name is required, one of #{OSPFv2::Fault.behaviour_names.join(', ')}" unless p['name']
+
+          s.send(:json, 200, s.sim.behave(p['name'], **p.except('name').transform_keys(&:to_sym)))
+        end,
+        %w[POST /api/behave/stop] => ->(s, _q, _b) { s.send(:json, 200, s.sim.behave_stop) },
         %w[POST /api/neighbor/start] => lambda do |s, _q, _b|
           s.sim.start unless s.sim.running?
           s.send(:json, 200, running: s.sim.running?)
