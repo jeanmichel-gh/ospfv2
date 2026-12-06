@@ -438,6 +438,41 @@ link of the interface: the groups as an Extended Admin Group, the delay as the a
 and as both min and max. A link with attributes gets an extended link LSA even under
 `no-adjacency-sid`. `show.topology` gives what each router sends.
 
+#### Flexible algorithms
+
+ospfd takes part in flexible algorithms 128 to 255 (RFC 9350), and sends their
+definitions (FADs). The definition goes under `routing-options`, Junos's place;
+participation under `source-packet-routing`.
+
+```
+set routing-options flex-algorithm 128 definition metric-type delay-metric
+set routing-options flex-algorithm 128 definition priority 200
+set routing-options flex-algorithm 128 definition admin-groups exclude red
+set protocols ospf source-packet-routing flex-algorithm 128 node-segment ipv4-index 101
+set protocols ospf source-packet-routing flex-algorithm 129
+```
+
+| Statement | What |
+| --- | --- |
+| `routing-options flex-algorithm N definition metric-type igp-metric\|delay-metric\|te-metric` | the FAD's metric type; igp by default |
+| `... definition priority P` | the FAD's priority, 0 to 255; 0 by default |
+| `... definition admin-groups exclude\|include-any\|include-all NAME` | the FAD's admin group rules, names from `protocols ospf admin-groups` |
+| `... definition srlg exclude N` | SRLGs to exclude (ospfd's own statement) |
+| `source-packet-routing flex-algorithm N` | OSPF is configured for N |
+| `source-packet-routing flex-algorithm N node-segment ipv4-index I` | the router ID's Prefix-SID for N |
+| `source-packet-routing flex-algorithm N no-participate` | configured for N, not taking part; the FAD is still sent |
+
+In each area ospfd picks the winning FAD (RFC 9350 section 5.3): highest priority, then
+highest router ID, from the RI LSAs of the area and the AS-scoped ones of routers SPF
+reaches. When the winner uses something ospfd does not support (a calculation type
+other than 0, a metric type past 2, a flag such as M, an unknown sub-TLV), or there is
+no FAD, ospfd stops taking part in N, with the reason. Taking part, it lists N in
+SR-Algorithm and sends N's Prefix-SID. A commit refuses an unknown admin group, an index
+past the SRGB, or one index for two algorithms. `show.flex_algo` gives a row per area
+and algorithm: `participating`, `reason`, `winner`, `candidates` and `findings`. In
+ospf-cli: `show ospf flex-algorithm` or `show ip ospf flex-algo`. Paths per algorithm
+are not computed yet.
+
 After each SPF run, and when an SR LSA or an adjacency changes, ospfd works out its label
 table (RFC 8665, RFC 8660): each route's in-label is its index in our SRGB; toward a
 next hop that advertised the SID, pop (or label 0 with NP and E), else the index in that
@@ -569,6 +604,7 @@ Junos forms print Junos style, IOS forms print IOS style.
 | `show ospf topology area AREA\|external` (the LSDB as nodes) | `show ip ospf topology area AREA\|external` |
 | `show ospf backup coverage` (TI-LFA per interface) | `show ip ospf fast-reroute prefix-summary` |
 | `show ospf backup spf` (each route's backup) | `show ip ospf rib` |
+| `show ospf flex-algorithm` (the winning definitions, taking part) | `show ip ospf flex-algo` |
 | `clear ospf neighbor [ROUTER-ID]` | `clear ip ospf process` |
 | `monitor ospf events [KIND]` (live, Ctrl-C stops) | `monitor ip ospf events` |
 | `show configuration` | |
@@ -589,7 +625,7 @@ request and one reply per line.
 
 `api.info` returns ospfd's version, the API version, the methods and the event kinds.
 The methods: `show.overview`, `show.neighbors`, `show.interfaces`, `show.database`,
-`show.routes`, `show.fib`, `show.labels`, `show.segment_routing`, `show.ti_lfa`, `show.spf`, `show.topology`,
+`show.routes`, `show.fib`, `show.labels`, `show.segment_routing`, `show.ti_lfa`, `show.flex_algo`, `show.spf`, `show.topology`,
 `show.log`, `show.statistics`, `show.timers`, `show.configuration`, `config.load`, `config.replace`, `config.compare`, `config.changed`,
 `config.commit`, `config.discard`, `config.rollback`, `config.history`,
 `clear.neighbors`, `events.subscribe` and `events.unsubscribe`. `config.load` adds set
@@ -636,6 +672,7 @@ time, a level, a kind, a message and, for most kinds, structured `data`:
 | `lsa` | One of our LSAs is flushed, or an LSA reaches MaxAge | `change`, `lsa_type`, `ls_id`, `advr`, `seq` |
 | `sr_finding` | An SR finding first appears (`core/validation.rb`) | `finding`, `rfc`, `action` (`ignored` or `no_label`), `area`, `router_id`, `lsa` |
 | `ti_lfa` | What a TI-LFA interface protects changes, or TI-LFA turns on or off | `enabled`, `protecting` (per interface: `area`, `interface`, `neighbor` or `network`, `mode`, `protected`, `ecmp`, `fallback`, `unprotected`) |
+| `flex_algo` | A flexible algorithm's winner, participation or reason changes | `area`, `algorithm`, `participating`, `winner`, `reason` |
 | `router` | The router starts or stops | `state`, `router_id` |
 | `virtual_link` | A virtual link comes up or goes down | `to`, `neighbor_id`, `cost` |
 | `bfd` | A BFD session is wanted, let go or changes state; bfdd4r answers or is lost | `peer`, `from`, `to` (`wanted`, `released`, or a BFD state), `diag`; or `bfdd4r` (`connected`, `lost`); or `peer`, `error` |

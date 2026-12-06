@@ -8,6 +8,7 @@ require_relative 'validation'
 require_relative 'router_information'
 require_relative 'extended'
 require_relative 'link_attributes'
+require_relative 'flex_algo'
 require_relative 'sr_labels'
 require_relative 'ti_lfa'
 require_relative 'lsdb'
@@ -97,6 +98,7 @@ module OSPFv2
         @ti_lfa_data = nil # the last summaries told in a ti_lfa event
         @ti_lfa_routes = nil # what of the backups the FIB installs, to tell a change
         @sr_found = []     # findings already announced (sr_finding)
+        @flex_algo = {}    # area id => { algorithm => row } (FlexAlgo), the last selection
         @labels_pending = false
         @loop = loop
         @random = random
@@ -331,6 +333,7 @@ module OSPFv2
       # changed; an SPF run that changed routes tells them itself.
       def compute_labels(notify: true)
         @labels_pending = false
+        update_flex_algo
         old = @sr_labels&.sids
         before = @sr_labels && [@sr_labels.entries, @sr_labels.out_labels]
         @sr_labels = @sr && @opaque ? SrLabels.new(self).build : nil
@@ -436,7 +439,54 @@ module OSPFv2
       def segment_routing=(sr)
         @sr = sr&.dup&.freeze
         @adj_labels.clear unless @sr && @adj_labels.values.all? { in_block?(_1, @sr[:srlb]) }
+        update_flex_algo
         self.sr_capabilities = sr && { algorithms: [0], srgb: [sr[:srgb]], srlb: [sr[:srlb]] }
+      end
+
+      # ---- flex-algo (docs/design/flex-algo.md, step 4)
+
+      # The last selection in +area+: { algorithm => row }, one row per
+      # algorithm configured (FlexAlgo#rows).
+      def flex_algo(area)
+        id = area.is_a?(Area) ? area.id : Addr.to_i(area)
+        @flex_algo[id] || {}
+      end
+
+      # The algorithms ospfd takes part in, in +area+, sorted.
+      def flex_algorithms(area) = flex_algo(area).select { |_, r| r[:participating] }.keys.sort
+
+      # Selects each area's winning FADs again (RFC 9350 section 5.3). A
+      # change of winner, participation or reason is a flex_algo event; a
+      # change of participation originates the area's RI and Node-SID
+      # LSAs again. After each label computation (each SPF run, each
+      # opaque LSA change) and each commit.
+      def update_flex_algo
+        cfg = @sr && @opaque ? (@sr[:flex_algo] || {}) : {}
+        as = @as_lsdb.live.select { _1.type == 11 && (_1.ls_id >> 24) == RouterInformation::OPAQUE_TYPE && reachable?(_1.advr) }
+        now = @areas.to_h do |id, a|
+          ris = a.lsdb.live.select { _1.type == 10 && (_1.ls_id >> 24) == RouterInformation::OPAQUE_TYPE }
+          [id, FlexAlgo.new(area: id, config: cfg, lsas: ris + as, me: @router_id, policy: @receive_policy).rows]
+        end
+        now.each do |id, rows|
+          old = @flex_algo[id] || {}
+          (old.keys | rows.keys).sort.each { |n| announce_flex_algo(id, n, old[n], rows[n]) }
+          part = ->(h) { h.select { |_, r| r[:participating] }.keys.sort }
+          @areas[id].schedule_origination if @running && part.(old) != part.(rows)
+        end
+        @flex_algo = now
+      end
+
+      def reachable?(advr) = advr == @router_id || @route_table.reached.each_value.any? { _1[:routers]&.include?(advr) }
+
+      # docs/design/flex-algo.md, "API and CLI": the flex_algo event, on a
+      # change of winner, participation or reason.
+      def announce_flex_algo(id, n, old, now)
+        sig = ->(r) { r && [r[:participating], r.dig(:winner, :router_id), r[:reason]] }
+        return if sig.(old) == sig.(now)
+        part, winner, why = sig.(now) || [false, nil, 'not configured']
+        text = part ? "taking part, winner #{winner}" : "not taking part: #{why}#{winner ? " (winner #{winner})" : ''}"
+        log(:info, nil, "flex-algo #{n} area #{Addr.to_s(id)}: #{text}", kind: :flex_algo,
+                                                                    area: Addr.to_s(id), algorithm: n, participating: part, winner: winner, reason: why)
       end
 
       def in_block?(label, (first, size)) = label >= first && label < first + size
@@ -483,11 +533,19 @@ module OSPFv2
         @areas.each_value(&:schedule_origination) if @running
       end
 
-      # Our RI LSA in each area while opaque is on (RFC 7770): the
-      # capabilities TLV, then SR's TLVs when set.
-      def ri_spec
+      # Our RI LSA in +area+ while opaque is on (RFC 7770): the
+      # capabilities TLV, then SR's TLVs when set. With flex-algo,
+      # SR-Algorithm lists 0 and each algorithm ospfd takes part in there,
+      # and a FAD goes for each definition configured, taking part or not
+      # (docs/design/flex-algo.md, "Origination").
+      def ri_spec(area = nil)
         return nil unless @opaque
-        { type: 10, ls_id: RI_ID, body: RouterInformation.build(**(@sr_capabilities || {})).encode }
+        caps = @sr_capabilities || {}
+        if @sr_capabilities && area
+          fads = (@sr&.dig(:flex_algo) || {}).sort.filter_map { |n, c| c[:definition] && FlexAlgo.fad(n, c[:definition]) }
+          caps = caps.merge(algorithms: caps[:algorithms] + flex_algorithms(area), fads: fads)
+        end
+        { type: 10, ls_id: RI_ID, body: RouterInformation.build(**caps).encode }
       end
 
       # Each router's Router Information in +area+, by router ID (RFC

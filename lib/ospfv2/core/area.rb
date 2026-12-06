@@ -89,7 +89,7 @@ module OSPFv2
             @instance.flush_own(self, key)
           end
         end
-        if (ri = @instance.ri_spec)
+        if (ri = @instance.ri_spec(self))
           @instance.originate(self, ri)
         else
           @instance.flush_own(self, [10, Instance::RI_ID, @instance.router_id])
@@ -113,7 +113,7 @@ module OSPFv2
         when 7 then @nssa_lsas.key?(key)
         when 10, 11
           if key[0] == 10 && ls_id == Instance::RI_ID && key[2] == @instance.router_id
-            !@instance.ri_spec.nil?
+            !@instance.ri_spec(self).nil?
           elsif @sr_specs.key?(key)
             true
           else
@@ -131,7 +131,7 @@ module OSPFv2
         when 5 then @instance.externals[key]
         when 7 then @nssa_lsas[key]
         when 10, 11
-          if key[0] == 10 && key[1] == Instance::RI_ID && key[2] == @instance.router_id then @instance.ri_spec
+          if key[0] == 10 && key[1] == Instance::RI_ID && key[2] == @instance.router_id then @instance.ri_spec(self)
           elsif @sr_specs.key?(key) then @sr_specs[key]
           else @instance.opaque_spec(self, key)
           end
@@ -148,7 +148,8 @@ module OSPFv2
       # and opaque are on:
       # - the Node-SID: an extended prefix LSA, 7.0.0.1, for the router
       #   ID's /32 when a passive interface here holds it; route type 1
-      #   (intra-area), N set, the index, NP and E clear (PHP);
+      #   (intra-area), N set, the index, NP and E clear (PHP); and one
+      #   per flex-algorithm ospfd takes part in here, with its index;
       # - an extended link LSA per link of our router-LSA that has an
       #   adjacency: on point-to-point, an Adj-SID per full neighbor
       #   (7.4.1); on a transit link, an Adj-SID to the DR and a LAN
@@ -162,11 +163,16 @@ module OSPFv2
         return {} unless sr && @instance.opaque?
         me = @instance.router_id
         specs = {}
-        if sr[:index] && @interfaces.any? { |i| i.passive? && i.address == me && i.prefix_len == 32 }
+        # A Node-SID per algorithm ospfd takes part in here: a SID for an
+        # algorithm not in SR-Algorithm is ignored (RFC 8665 section 5).
+        algos = @instance.flex_algorithms(self).filter_map { |n| (i = sr.dig(:flex_algo, n, :index)) && [n, i] }
+        if (sr[:index] || algos.any?) && @interfaces.any? { |i| i.passive? && i.address == me && i.prefix_len == 32 }
           flags = sr[:explicit_null] ? ExtendedPrefix::PrefixSid::NP | ExtendedPrefix::PrefixSid::E : 0
-          sid = ExtendedPrefix::PrefixSid.new(flags: flags, sid: sr[:index])
+          sids = ([[0, sr[:index]]].select(&:last) + algos).map do |n, i|
+            ExtendedPrefix::PrefixSid.new(flags: flags, sid: i, algorithm: n)
+          end
           body = ExtendedPrefix::Body.new(tlvs: [ExtendedPrefix::Prefix.new(route_type: 1, prefix: "#{Addr.to_s(me)}/32",
-                                                                            flags: ExtendedPrefix::N_FLAG, subs: [sid])])
+                                                                            flags: ExtendedPrefix::N_FLAG, subs: sids)])
           ls_id = (ExtendedPrefix::OPAQUE_TYPE << 24) | 1
           specs[[10, ls_id, me]] = { type: 10, ls_id: ls_id, body: body.encode }
         end

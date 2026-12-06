@@ -254,6 +254,16 @@ module OSPFv2
         end
       end
 
+      # Flex-algo (docs/design/flex-algo.md, "API and CLI"): one row per
+      # area and configured algorithm, the last selection (Core::FlexAlgo).
+      # Without routes and pruned links until the calculation (step 5).
+      def flex_algo
+        on_loop do |r|
+          rows = r ? r.areas.keys.sort.flat_map { |id| r.flex_algo(id).values } : []
+          { algorithms: rows }
+        end
+      end
+
       # TI-LFA (docs/design/ti-lfa.md, "The API"), isisd's shape with
       # areas for its levels: per area, the trees and the time the last
       # computation took, and each protected interface with its neighbor,
