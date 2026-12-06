@@ -382,7 +382,8 @@ module OSPFv2
 
       def ti_lfa_text(s)
         reasons = s[:unprotected].map { |k, v| "#{v} #{k}" }
-        "#{s[:interface]} #{s[:neighbor] || "network #{s[:network]}"}: #{s[:protected]} protected, #{s[:ecmp]} ecmp" \
+        "#{s[:interface]} #{s[:neighbor] || "network #{s[:network]}"}#{s[:mode] == 'node' ? ' (node)' : ''}: " \
+          "#{s[:protected]} protected, #{s[:ecmp]} ecmp#{s[:fallback].positive? ? ", #{s[:fallback]} fallback" : ''}" \
           "#{reasons.empty? ? '' : ", unprotected #{reasons.join(', ')}"}"
       end
 
