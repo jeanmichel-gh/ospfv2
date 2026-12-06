@@ -219,4 +219,20 @@ class TestDaemonTiLfa < Test::Unit::TestCase
     # Within seconds, not at the FIB's reconcile (60 s), which would hide it.
     assert @loop.run_until(10) { backup_route&.next_hops&.dig(0, 2) == 19_002 }, backup_route.inspect
   end
+
+  # ---- step 2c: carrier loss ----
+
+  # eth1 loses carrier. The kernel takes the backup by itself (the root
+  # test, kernel_backup_test.rb); ospfd kills the neighbor at once and
+  # converges onto eth2, so labelled traffic does not wait for the dead
+  # interval. The backup then has nothing left to protect.
+  def test_carrier_loss_converges_at_once
+    daemon(BASE + TI_LFA)
+    @system.carrier('eth1', false)
+    to_b = -> { kernel[[Core::Addr.to_i('2.2.2.2'), 32, 20]]&.next_hops }
+    assert @loop.run_until(1) { to_b.() == [['eth2', Core::Addr.to_i('10.0.13.2'), 18_002]] }, to_b.().inspect
+    assert_nil backup_route
+    label = @d.views.labels.find { _1[:fec] == '2.2.2.2/32' }
+    assert_equal ['eth2'], label[:next_hops].map { _1[:interface] }, 'the label route too'
+  end
 end

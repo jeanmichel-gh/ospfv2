@@ -7,7 +7,10 @@ module OSPFv2
     # The host's interfaces, their IPv4 addresses and MTUs, from
     # getifaddrs and /sys/class/net. Tests swap in a Hash-backed fake.
     class System
-      Link = Struct.new(:name, :address, :up, :others, :mtu, keyword_init: true)
+      # +up+ is IFF_UP, set by an administrator. +running+ is IFF_RUNNING,
+      # which the kernel clears when the link loses carrier: a veth whose
+      # far end goes down keeps IFF_UP and loses IFF_RUNNING only.
+      Link = Struct.new(:name, :address, :up, :running, :others, :mtu, keyword_init: true)
 
       SYS_NET = '/sys/class/net'
 
@@ -16,18 +19,29 @@ module OSPFv2
       # when there is nothing else); +others+ holds the rest. +mtu+ is nil
       # where the kernel does not say.
       def links
-        found = Hash.new { |h, k| h[k] = { addrs: [], up: false } }
+        found = Hash.new { |h, k| h[k] = { addrs: [], up: false, running: false } }
         Socket.getifaddrs.each do |ifa|
           entry = found[ifa.name]
           entry[:up] ||= (ifa.flags & Socket::IFF_UP) != 0
+          entry[:running] ||= (ifa.flags & Socket::IFF_RUNNING) != 0
           next unless ifa.addr&.ipv4? && ifa.netmask
           len = ifa.netmask.ip_address.split('.').sum { |o| o.to_i.to_s(2).count('1') }
           entry[:addrs] << "#{ifa.addr.ip_address}/#{len}"
         end
         found.to_h do |name, e|
           addrs = e[:addrs].partition { |a| !a.start_with?('127.') }.flatten
-          [name, Link.new(name: name, address: addrs.first, up: e[:up], others: addrs.drop(1), mtu: mtu(name))]
+          [name, Link.new(name: name, address: addrs.first, up: e[:up], running: e[:running], others: addrs.drop(1),
+                          mtu: mtu(name))]
         end
+      end
+
+      # Calls +on_change+, on a thread of its own, each time the kernel says
+      # a link changed (RTM_NEWLINK or RTM_DELLINK, group RTNLGRP_LINK): a
+      # lost carrier is known at once, not at the next poll. Returns the
+      # LinkWatch, to stop.
+      def watch_links(&on_change)
+        require_relative 'link_watch'
+        LinkWatch.new(&on_change).start
       end
 
       def mtu(name)
@@ -107,8 +121,31 @@ module OSPFv2
       def static_routes = @statics.dup
 
       # set('eth1', '10.0.0.1/24'), set('eth1', nil) to remove the address
-      def set(name, address, up: true, mtu: nil)
-        @links[name] = System::Link.new(name: name, address: address, up: up, others: [], mtu: mtu)
+      def set(name, address, up: true, running: up, mtu: nil)
+        @links[name] = System::Link.new(name: name, address: address, up: up, running: running, others: [], mtu: mtu)
+      end
+
+      # Carrier lost or back on +name+, and the kernel's word of it, as
+      # System#watch_links gives it.
+      def carrier(name, running)
+        @links[name] = @links.fetch(name).dup.tap { _1.running = running }
+        changed
+      end
+
+      # Holds the block, called by #changed. No thread.
+      def watch_links(&on_change)
+        @on_change = on_change
+        Watch.new(self)
+      end
+
+      def changed = @on_change&.call
+
+      def watching? = !@on_change.nil?
+
+      def unwatch = @on_change = nil
+
+      Watch = Struct.new(:system) do
+        def stop = system.unwatch
       end
 
       def remove(name) = @links.delete(name)
@@ -131,6 +168,7 @@ module OSPFv2
         (@ti_lfa_calls ||= []) << interfaces
         @ti_lfa_answer
       end
+
       def links = @links.dup
     end
   end

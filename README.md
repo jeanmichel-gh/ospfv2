@@ -492,8 +492,12 @@ pushes labels needs the host to take MPLS too (above). Label routes have no back
 the kernel: they switch when ospfd converges. A commit is refused with a kernel `metric`
 above 4294967195, which leaves no room for the backups.
 
-ospfd does not yet take a neighbor down when its link loses carrier (step 2c of
-`docs/design/ti-lfa.md`): it waits for BFD or the dead interval before it converges.
+A link that loses carrier takes its interface down at once (RFC 2328 section 9.2,
+InterfaceDown): its neighbors go and SPF runs, so ospfd converges without waiting for
+BFD or the dead interval. ospfd hears it from the kernel, a netlink socket in the
+`RTNLGRP_LINK` group, and reads `IFF_RUNNING` beside `IFF_UP`; it still reads its
+interfaces every 5 seconds as well. Until carrier is back, `show.interfaces` lists the
+interface as pending, "no carrier". This is for every interface, with TI-LFA or not.
 
 `show.routes` gives a covered route `backup` (`address`, `interface`, `labels`, `case`,
 `protects`, `path`, `p`, `q`), or `{ "ecmp": true }`, or `unprotected` with the reason;
