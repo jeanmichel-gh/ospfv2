@@ -478,7 +478,7 @@ them. The build order:
 | 3 | Extended prefix and link LSAs (RFC 7684) | Done, #71: codec and reading; origination is step 4's |
 | 4 | SR-MPLS (RFC 8665): SIDs, the label table, label routes by netlink | Done: configuration and origination (#72), `show.database` detail for opaque LSAs (#73), calculation and API (#74), forwarding (#75) |
 | 5 | The simulator sends SR LSAs | Done, #76 |
-| 6 | TI-LFA | Its own spec, `docs/design/ti-lfa.md`, approved (#85); step 1 built (#87), 2a (#89), 2b (#91), 2c built |
+| 6 | TI-LFA | Its own spec, `docs/design/ti-lfa.md`, approved (#85); step 1 built (#87), 2a (#89), 2b (#91), 2c (#92), 3 built |
 | 8 | The labs: `ospf-sr` (main), `ospf-sr-frr` (interop), `test/lab/sr_test.sh` and CI's `sr` job | Done, #77; the kernel label test in the `sr` job, #79 |
 
 The dissector's RI and extended LSA TLVs, each with its `key`, are #80
@@ -510,7 +510,9 @@ at the metric plus 100, with `ignore_routes_with_linkdown` set, so the
 kernel takes it when carrier goes. Step 2c is built: a lost carrier
 takes its interface down at once (`IFF_RUNNING`, `daemon/link_watch.rb`
 on `RTNLGRP_LINK`), so its neighbors go without waiting for BFD or the
-dead interval. Step 3, node protection, is next. It ports isisd's graph and computation, reads
+dead interval. Step 3 is built: `node-protection`, against the neighbor,
+with the link's backup as a fallback. Step 4, the catalog and the
+simulator, is next. It ports isisd's graph and computation, reads
 OSPF's areas, network vertices and extended link Adj-SIDs, and installs
 IP backups in the kernel as isisd does. It holds flex-algo's step 10,
 TI-LFA per algorithm. FRR 10.7.1's ospfd, measured there, gives repair

@@ -575,15 +575,16 @@ module OSPFv2
       # prefix-summary": per area, each protected interface.
       def ti_lfa(t)
         return 'TI-LFA is off' unless t['enabled']
-        out = ["TI-LFA, link protection, at most #{t['maximum_labels']} labels; " \
+        out = ["TI-LFA, at most #{t['maximum_labels']} labels; " \
                "backups #{t['kernel'] ? 'in the kernel' : 'computed, not installed'}"]
-        widths = [10, 22, 5, -9, -5, 0]
+        widths = [10, 22, 5, -9, -5, -8, 0]
         t['areas'].each do |area, a|
           out << '' << "Area #{area}: #{a['trees']} trees, #{ms(a['milliseconds'])} ms"
-          out << row(%w[Interface Neighbor Mode Protected ECMP Unprotected], widths)
+          out << row(%w[Interface Neighbor Mode Protected ECMP Fallback Unprotected], widths)
           a['protecting'].each do |p|
             why = p['unprotected'].map { |k, v| "#{v} #{k}" }.join(', ')
-            out << row([p['interface'], p['neighbor'], p['mode'], p['protected'], p['ecmp'], why.empty? ? '-' : why], widths)
+            out << row([p['interface'], p['neighbor'], p['mode'], p['protected'], p['ecmp'], p['fallback'],
+                        why.empty? ? '-' : why], widths)
           end
         end
         out.join("\n")

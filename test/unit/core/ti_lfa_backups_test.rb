@@ -190,4 +190,118 @@ class TestCoreTiLfaBackups < Test::Unit::TestCase
     assert_equal [:pq_node, 'eth1', A['10.0.4.1']], [to_b.repair.case, to_b.interface, to_b.gateway]
     assert_equal [20_000 + 4, 19_000 + 2], to_b.labels, "d (index 4) in e's SRGB, b (index 2) in d's"
   end
+
+  # ---- step 3: node protection ----
+
+  # The ring under node protection of b. c: a-d-c without b, d the
+  # neighbor case as for the link, but against the node. b's own prefixes
+  # have nothing that avoids b: they take the link's backup, fallback.
+  # 10.0.34.0/30 is c's through b: protected against b. d stays ECMP.
+  def test_node_protection_on_a_ring
+    ring
+    @a.ti_lfa = { interfaces: { 'eth0' => :node } }
+    b = @a.ti_lfa_backups
+    to_c = b.routes['3.3.3.3/32']
+    assert_equal ['eth1', [19_003], :node, false], [to_c.interface, to_c.labels, to_c.protects, to_c.fallback]
+    to_b = b.routes['2.2.2.2/32']
+    assert_equal [[19_002], :link, true], [to_b.labels, to_b.protects, to_b.fallback], "b's own: the link's backup"
+    assert b.routes['10.0.23.0/30'].fallback, "b's at 20"
+    assert_equal :node, b.routes['10.0.34.0/30'].protects
+    assert_instance_of TiLfa::Backups::Ecmp, b.routes['4.4.4.4/32']
+    s = b.summaries.first
+    assert_equal [1, A['2.2.2.2'], :node], [b.summaries.size, s.neighbor, s.mode]
+    assert_equal [4, 1, 2, {}], [s.protected, s.ecmp, s.fallback, s.unprotected]
+    assert_equal 'node', events(@a, :ti_lfa).last.data[:protecting].first[:mode]
+  end
+
+  #   a --[N 10.0.0.0/24]-- b --10-- d
+  #         |                        |
+  #         c -------- +cd+ ---------+
+  #   a --50-- d
+  #
+  # a, b, c on a broadcast network at 10, b-d at 10, c-d at +cd+, a-d at
+  # 50. Node protection on a's LAN interface.
+  def lan_with_c_to_d(cd)
+    @lab = CoreLab.new
+    lan = @lab.segment
+    bd = @lab.segment
+    cd_seg = @lab.segment
+    ad = @lab.segment
+    @a = @lab.router('1.1.1.1', [lan, '10.0.0.1/24', { cost: 10, priority: 0 }], [ad, '10.0.14.1/30', P2P.merge(cost: 50)],
+                     [:passive, '1.1.1.1/32'])
+    @b = @lab.router('2.2.2.2', [lan, '10.0.0.2/24', { cost: 10, priority: 10 }], [bd, '10.0.24.1/30', P2P.merge(cost: 10)],
+                     [:passive, '2.2.2.2/32'])
+    @c = @lab.router('3.3.3.3', [lan, '10.0.0.3/24', { cost: 10, priority: 5 }], [cd_seg, '10.0.34.1/30', P2P.merge(cost: cd)],
+                     [:passive, '3.3.3.3/32'])
+    @d = @lab.router('4.4.4.4', [bd, '10.0.24.2/30', P2P.merge(cost: 10)], [cd_seg, '10.0.34.2/30', P2P.merge(cost: cd)],
+                     [ad, '10.0.14.2/30', P2P.merge(cost: 50)], [:passive, '4.4.4.4/32'])
+    all = [@a, @b, @c, @d]
+    all.each_with_index { |r, i| sr(r, i) }
+    @lab.start
+    assert @lab.run_until(120) { @lab.full?(@a, @b) && @lab.full?(@a, @c) && @lab.full?(@b, @d) && @lab.full?(@c, @d) && @lab.full?(@a, @d) }
+    settle(all)
+    @a.ti_lfa = { interfaces: { 'eth0' => :node } }
+    @a.ti_lfa_backups
+  end
+
+  # c-d at 20: d is through b at 20. With b gone and the network up,
+  # a-N-c-d at 40 would be shorter; but losing our interface loses the
+  # network too, so the repair avoids it (RFC 5286 section 3.3): a-d
+  # direct, on eth1. c's prefix: F is c, its own, the link's backup. One
+  # row per neighbor, each naming the network by the DR.
+  def test_node_protection_on_a_broadcast_interface
+    b = lan_with_c_to_d(20)
+    to_d = b.routes['4.4.4.4/32']
+    assert_equal ['eth1', A['10.0.14.2'], [], :node], [to_d.interface, to_d.gateway, to_d.labels, to_d.protects]
+    to_c = b.routes['3.3.3.3/32']
+    assert_equal ['eth1', [19_003], true], [to_c.interface, to_c.labels, to_c.fallback]
+    rows = b.summaries.map { [_1.neighbor, _1.network, _1.mode] }
+    assert_equal [[A['2.2.2.2'], A['10.0.0.2'], :node], [A['3.3.3.3'], A['10.0.0.2'], :node]], rows
+    # b's row: d, and b's own two by fallback. c's: its loopback and
+    # 10.0.34.0/30 (c's at 30, d's at 40), both by fallback.
+    assert_equal [[3, 2], [2, 2]], b.summaries.map { [_1.protected, _1.fallback] }
+  end
+
+  # c-d at 10: d is through b and c at 20, on the one network. No one F:
+  # the link's backup, fallback, counted with b, the lower router ID.
+  def test_through_two_routers_on_a_network
+    b = lan_with_c_to_d(10)
+    to_d = b.routes['4.4.4.4/32']
+    assert_equal [true, :link, 'eth1'], [to_d.fallback, to_d.protects, to_d.interface]
+    assert_equal [[A['2.2.2.2'], 3], [A['3.3.3.3'], 2]], b.summaries.map { [_1.neighbor, _1.fallback] }
+  end
+
+  #   a ==10== b --10-- c --10-- d --30-- a
+  #
+  # Two links a-b, eth0 and eth1. c is through b on both, so losing the
+  # link eth0 leaves eth1: ECMP. Losing b takes both: it is repaired
+  # through d, a-d-c, against the node.
+  def test_a_neighbor_on_two_interfaces
+    @lab = CoreLab.new
+    ab1 = @lab.segment
+    ab2 = @lab.segment
+    bc = @lab.segment
+    cd = @lab.segment
+    da = @lab.segment
+    @a = @lab.router('1.1.1.1', [ab1, '10.0.12.1/30', P2P.merge(cost: 10)], [ab2, '10.0.21.1/30', P2P.merge(cost: 10)],
+                     [da, '10.0.14.1/30', P2P.merge(cost: 30)], [:passive, '1.1.1.1/32'])
+    @b = @lab.router('2.2.2.2', [ab1, '10.0.12.2/30', P2P.merge(cost: 10)], [ab2, '10.0.21.2/30', P2P.merge(cost: 10)],
+                     [bc, '10.0.23.1/30', P2P.merge(cost: 10)], [:passive, '2.2.2.2/32'])
+    @c = @lab.router('3.3.3.3', [bc, '10.0.23.2/30', P2P.merge(cost: 10)], [cd, '10.0.34.1/30', P2P.merge(cost: 10)],
+                     [:passive, '3.3.3.3/32'])
+    @d = @lab.router('4.4.4.4', [cd, '10.0.34.2/30', P2P.merge(cost: 10)], [da, '10.0.14.2/30', P2P.merge(cost: 30)],
+                     [:passive, '4.4.4.4/32'])
+    all = [@a, @b, @c, @d]
+    all.each_with_index { |r, i| sr(r, i) }
+    @lab.start
+    assert @lab.run_until(120) { @a.neighbors.count(&:full?) == 3 && @lab.full?(@b, @c) && @lab.full?(@c, @d) }
+    settle(all)
+    assert_equal 2, @a.routes[[A['3.3.3.3'], 32]].next_hops.size
+    @a.ti_lfa = { interfaces: { 'eth0' => :link } }
+    assert_instance_of TiLfa::Backups::Ecmp, @a.ti_lfa_backups.routes['3.3.3.3/32']
+    @a.ti_lfa = { interfaces: { 'eth0' => :node } }
+    to_c = @a.ti_lfa_backups.routes['3.3.3.3/32']
+    assert_instance_of TiLfa::Backups::Backup, to_c
+    assert_equal ['eth2', A['10.0.14.2'], :node], [to_c.interface, to_c.gateway, to_c.protects]
+  end
 end

@@ -242,7 +242,10 @@ module OSPFv2
           @errors << "#{where}: backups go into the kernel at the metric plus #{BACKUP_OFFSET}, " \
                      "so routing-options kernel metric must be #{top} or less"
         end
-        { interfaces: names.to_h { [_1, :link] }.freeze,
+        modes = areas.each_with_object({}) do |(_, a), h|
+          (a['interface'] || {}).each { |n, i| h[n] = i.dig('post-convergence-lfa', 'node-protection') ? :node : :link }
+        end
+        { interfaces: names.to_h { [_1, modes[_1]] }.freeze,
           maximum_labels: opts['maximum-labels'] || MAXIMUM_LABELS }.freeze
       end
 

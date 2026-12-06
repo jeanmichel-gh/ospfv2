@@ -138,7 +138,7 @@ class TestDaemonTiLfa < Test::Unit::TestCase
     sh = CommandLine::Shell.new(CommandLine::LocalClient.new(Daemon::Api.new(@d, path: '/unused')))
     cov = sh.execute('show ospf backup coverage')
     assert_match(/at most 30 labels; backups in the kernel/, cov)
-    assert_match(/^eth1\s+2\.2\.2\.2:10\.0\.0\.2\s+link\s+1\s+1\s+-$/, cov)
+    assert_match(/^eth1\s+2\.2\.2\.2:10\.0\.0\.2\s+link\s+1\s+1\s+0\s+-$/, cov)
     assert_equal cov, sh.execute('show ip ospf fast-reroute prefix-summary')
     spf = sh.execute('show ospf backup spf')
     assert_match(%r{^2\.2\.2\.2/32\s+10\.0\.13\.2\s+eth2\s+18002\s+neighbor, P 3\.3\.3\.3, Q 3\.3\.3\.3$}, spf)
@@ -234,5 +234,29 @@ class TestDaemonTiLfa < Test::Unit::TestCase
     assert_nil backup_route
     label = @d.views.labels.find { _1[:fec] == '2.2.2.2/32' }
     assert_equal ['eth2'], label[:next_hops].map { _1[:interface] }, 'the label route too'
+  end
+
+  # ---- step 3: node protection ----
+
+  # node-protection on eth1 by commit, with no restart. 2.2.2.2's own
+  # loopback has nothing that avoids 2.2.2.2: the link's backup, marked
+  # fallback. The row names the neighbor, not the network.
+  def test_node_protection_by_commit
+    daemon(BASE + TI_LFA)
+    assert_empty @d.configure(['set protocols ospf area 0 interface eth1 post-convergence-lfa node-protection'])
+    assert @d.commit[:ok]
+    assert_equal({ address: '10.0.13.2', interface: 'eth2', labels: [18_002], case: 'neighbor', protects: 'link',
+                   path: ['1.1.1.1', '3.3.3.3', '2.2.2.2'], p: '3.3.3.3', q: '3.3.3.3', fallback: true },
+                 route('2.2.2.2/32')[:backup])
+    row = @d.views.ti_lfa[:areas]['0.0.0.0'][:protecting].first
+    assert_equal({ interface: 'eth1', neighbor: '2.2.2.2', mode: 'node', protected: 1, ecmp: 1, fallback: 1,
+                   unprotected: {}, algorithm: 0 }, row)
+    ev = @loop.call { @d.instance.events.select { _1.kind == :ti_lfa } }.last
+    assert_equal 'TI-LFA: eth1 2.2.2.2 (node): 1 protected, 1 ecmp, 1 fallback (RFC 9855)', ev.message
+    assert backup_route, 'the fallback goes into the kernel as any backup'
+    sh = CommandLine::Shell.new(CommandLine::LocalClient.new(Daemon::Api.new(@d, path: '/unused')))
+    assert_match(/^eth1\s+2\.2\.2\.2\s+node\s+1\s+1\s+1\s+-$/, sh.execute('show ospf backup coverage'))
+    assert_match(%r{^2\.2\.2\.2/32\s+10\.0\.13\.2\s+eth2\s+18002\s+neighbor, P 3\.3\.3\.3, Q 3\.3\.3\.3, fallback$},
+                 sh.execute('show ospf backup spf'))
   end
 end

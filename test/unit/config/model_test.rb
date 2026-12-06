@@ -198,6 +198,15 @@ class TestConfigModel < Test::Unit::TestCase
     assert_nil model(SPR, "#{BSO} use-post-convergence-lfa").ti_lfa, 'no interface asks for it'
   end
 
+  # Step 3: node-protection under it.
+  def test_post_convergence_lfa_node_protection
+    m = model("#{SPR} node-segment ipv4-index 1", "#{BSO} use-post-convergence-lfa", "#{BSO} use-source-packet-routing",
+              PCL, 'set protocols ospf area 0 interface eth2 post-convergence-lfa node-protection')
+    assert_equal({ 'eth1' => :link, 'eth2' => :node }, m.ti_lfa[:interfaces])
+    assert_include Tree.parse("#{PCL} node-protection").to_set(hide: false),
+                   'set protocols ospf area 0.0.0.0 interface eth1 post-convergence-lfa node-protection'
+  end
+
   # As Junos, a commit without backup-spf-options is refused, by name;
   # and without SR, whose labels the backups are.
   def test_post_convergence_lfa_needs_its_options

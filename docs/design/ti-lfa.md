@@ -2,7 +2,7 @@
 
 Status: approved by the owner, merged in #85 (2026-12-04). The open
 questions at the end keep their recommended answers until the owner
-changes them. Step 1 is built (#87), 2a (#89), 2b (#91) and 2c, below.
+changes them. Step 1 is built (#87), 2a (#89), 2b (#91), 2c (#92) and 3, below.
 
 This is step 6 of `docs/design/sr-ospf.md`, left there for "a spec of
 its own", and step 10 of `docs/design/flex-algo.md`, TI-LFA per
@@ -866,6 +866,34 @@ One topic each, in ospfv2 unless said, in this order:
          `IFF_UP`, or the socket in no group, each fails. CI's `sr` job
          now runs this file.
 3. **Node protection**, with link fallback and the broadcast rule.
+
+   As built:
+   - `post-convergence-lfa node-protection`, a flag under the
+     interface's container; the model gives the interface `:node`.
+   - `TiLfa::Backups`, as isisd's: the link failure is computed as
+     before, and the node failure of F beside it. A route the node
+     leaves unprotected takes the link's backup where there is one,
+     `fallback: true`; F's own prefixes always do (`neighbor`).
+   - F is the router the route's next hops on the interface lead to,
+     by their gateway. A route is `Ecmp` under the node only when a
+     next hop survives that does not go to F: a hop to F over another
+     interface goes with it.
+   - On a broadcast interface X is F and our edges to the network
+     (`TiLfa#node` with `via`), RFC 5286 section 3.3. The summary has a
+     row per neighbor that has routes, `neighbor` F and `network` the
+     DR. A route through more than one router on the network has no
+     one F: the link's backup, `fallback`, counted in the row of the
+     lowest router ID among them.
+   - The event's message says "(node)" and the fallback count; ospf-cli's
+     coverage table gains a Fallback column, and its header no longer
+     says "link protection".
+   - Tests: `test/unit/core/ti_lfa_backups_test.rb` (the ring under
+     node protection, a broadcast interface where only the rule keeps
+     the repair off the network, a route through two routers on it, a
+     neighbor over two interfaces); `test/unit/daemon/ti_lfa_test.rb`
+     (by commit, the views, the event, ospf-cli, the kernel);
+     `model_test.rb`. Sabotaged: the broadcast rule dropped, the
+     fallback dropped, the hops to F elsewhere left out; each fails.
 4. **The catalog and the simulator**: `Fault::TI_LFA_TOPOLOGIES`, the
    topology files, the simulator's two Adj-SIDs, `/api/behave` and its
    three behaviours.

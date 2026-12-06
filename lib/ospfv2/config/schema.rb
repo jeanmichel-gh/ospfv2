@@ -283,9 +283,12 @@ module OSPFv2
                   flag 'mtu-ignore', help: 'Do not check the neighbor MTU'
                   flag 'passive', help: 'Advertise the subnet, form no adjacency'
                   flag 'no-adjacency-sid', help: 'Send no Adj-SID for the neighbors here (source-packet-routing)'
-                  # Junos's: TI-LFA for the neighbors here. Link protection;
-                  # node-protection under it comes with step 3.
-                  container 'post-convergence-lfa', help: 'TI-LFA link protection for the routes through here (RFC 9855)'
+                  # Junos's: TI-LFA for the neighbors here. Link protection,
+                  # or with node-protection the neighbor, falling back to
+                  # the link (docs/design/ti-lfa.md, "Node protection").
+                  container 'post-convergence-lfa', help: 'TI-LFA link protection for the routes through here (RFC 9855)' do
+                    flag 'node-protection', help: 'Protect against the neighbor failing, else the link'
+                  end
                   # Link attributes for flex-algo (RFC 9492), sent in ASLA
                   # with X (source-packet-routing). ospfd's own leaves:
                   # Junos's OSPF pages for them could not be read

@@ -462,11 +462,13 @@ set protocols ospf backup-spf-options use-post-convergence-lfa
 set protocols ospf backup-spf-options use-source-packet-routing
 set protocols ospf backup-spf-options maximum-labels 30
 set protocols ospf area 0 interface eth1 post-convergence-lfa
+set protocols ospf area 0 interface eth2 post-convergence-lfa node-protection
 ```
 
 | Statement | What |
 | --- | --- |
 | `post-convergence-lfa` on an interface | link protection for the routes through it |
+| `post-convergence-lfa node-protection` | protection against the neighbor, falling back to the link |
 | `backup-spf-options use-post-convergence-lfa` | required with it, as on Junos |
 | `backup-spf-options use-source-packet-routing` | required with it: the repairs are SR labels |
 | `backup-spf-options maximum-labels` | the most labels a backup pushes, 2 to 30, default 30 |
@@ -476,6 +478,13 @@ A commit with `post-convergence-lfa` and without the other two, or without
 is 2 to 5, default 3, which would refuse RFC 9855 Figure 1's four labels; 30 is the
 most the kernel pushes. On a broadcast interface the failure is our link to the network,
 so the repair avoids the whole segment (RFC 5286 section 3.3).
+
+With `node-protection` the failure is the neighbor the route goes through, on any of its
+links to us; on a broadcast interface, the neighbor and our link to the network together.
+A route node protection leaves unprotected takes the link's backup where there is one,
+marked `fallback`: the neighbor's own prefixes always do. A route over a network through
+several of its routers has no one neighbor to avoid, and takes the link's backup too.
+`show.ti_lfa` then has a row per neighbor, `mode` `node`.
 
 After each SPF run and label table, each intra-area route whose next hops all leave on a
 protected interface gets a backup: a next hop and the labels, top first, as RFC 9855
