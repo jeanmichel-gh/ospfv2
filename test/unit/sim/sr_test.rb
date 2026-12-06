@@ -80,6 +80,24 @@ class TestSimulatorSr < Test::Unit::TestCase
     assert_equal 0x60, l.adj_sids.first.flags
   end
 
+  # adj_sids: 2 (docs/design/ti-lfa.md, step 4b): each link end carries
+  # an Adj-SID with B set before its own, as FRR sends.
+  def test_two_adj_sids_per_link_end
+    sim(Topology.from_hash('segment_routing' => { 'adj_sids' => 2 }, 'grid' => { 'columns' => 2, 'rows' => 2, 'sids' => 1 }))
+    l = @sim.ls_db.all.select { _1.is_opaque? && _1.opaque_type.to_i == 8 && _1.advertising_router.to_ip == '0.1.0.2' }
+            .map { body(_1).links.first }.first
+    assert_equal [[0xe0, 15_000], [0x60, 15_001]], l.adj_sids.map { [_1.flags, _1.sid] }
+    assert_equal({ start: 15_000, size: 1000 }, @sim.topology.to_h.dig(:segment_routing, :srlb))
+    assert_equal 2, @sim.topology.to_h.dig(:segment_routing, :adj_sids)
+    # TiLfa::Graph.read_adj_sids takes the B-clear one: held by
+    # ti_lfa_graph_test.rb and the catalog's ti_lfa_two_adj_sids.
+  end
+
+  def test_bad_adj_sids
+    e = assert_raise(Topology::Error) { Topology.from_hash('segment_routing' => { 'adj_sids' => 3 }) }
+    assert_match(/adj_sids: 1, or 2/, e.message)
+  end
+
   def test_the_octets_go_through_the_core
     sim
     @sim.ls_db.all.select(&:is_opaque?).each do |l|

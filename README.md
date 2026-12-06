@@ -113,6 +113,7 @@ isis4r-sim's does:
 segment_routing:
   srgb: { start: 16000, size: 8000 }   # the defaults
   srlb: { start: 15000, size: 1000 }
+  adj_sids: 2                          # optional: each link end a second Adj-SID, B set, first
 grid: { columns: 4, rows: 4, sids: 1 } # r1c1 index 1, the next router the next, row by row
 routers:
   - { name: edge, id: 10.0.0.1, sid: 100, srgb: { start: 20000, size: 8000 } }
@@ -176,8 +177,9 @@ The dashboard listens on 127.0.0.1 unless you pass an address. The JSON API behi
 | POST | `/api/routes/withdraw`, `/api/routes/advertise` | one of the topology's externals or summaries: `{"router":"edge","prefix":"50.0.0.0/24"}` |
 | POST | `/api/min-ls-interval` | `{"seconds":2}`, from 0 to 5 |
 | POST | `/api/fault` | floods one LSA of the fault catalog (`OSPFv2::Fault`), from the simulator's router ID or `router`: `{"case":"sid_label_range_zero","router":"10.255.0.7"}`. It answers the finding the entry makes, what the RFC expects, its text and whether it was sent |
-| POST | `/api/fault/clear` | flushes every fault LSA sent, at MaxAge |
-| GET | `/api/faults` | the catalog, and the fault LSAs sent and not cleared |
+| POST | `/api/fault` | with a TI-LFA topology as `case` (`{"case":"ti_lfa_figure_1"}`), floods the whole area of `OSPFv2::Fault::TI_LFA_TOPOLOGIES` behind the simulator, its PLR linked to it at metric 1. It answers the entry: `plr`, `failure`, `destination`, `expect`. The next replaces it |
+| POST | `/api/fault/clear` | flushes every fault LSA sent, at MaxAge, and a topology's link |
+| GET | `/api/faults` | the catalog, the TI-LFA `topologies`, and the fault LSAs sent and not cleared |
 
 POST requests need an `X-OSPFv2: 1` header. It stops other web pages from driving the
 simulator through your browser.

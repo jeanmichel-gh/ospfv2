@@ -28,6 +28,9 @@ module OSPFv2
   #   segment_routing:                       SR on, for every simulated
   #     srgb: { start: 16000, size: 8000 }   router, with these blocks
   #     srlb: { start: 15000, size: 1000 }   by default
+  #     adj_sids: 2                          each link end a second
+  #                                          Adj-SID, B set, before its
+  #                                          own (docs/design/ti-lfa.md)
   #   grid: { columns: 3, rows: 3, sids: 1 } r1c1 index 1, then the next
   #                                          router the next, row by row
   #   routers:
@@ -168,7 +171,7 @@ module OSPFv2
           network_type: s.network_type.to_s, metric: s.metric
         }.compact,
         lsdb: @lsdb,
-        segment_routing: @segment_routing && @segment_routing.transform_values { |(f, n)| { start: f, size: n } },
+        segment_routing: @segment_routing && @segment_routing.to_h { |k, v| [k, v.is_a?(Array) ? { start: v[0], size: v[1] } : v] },
         routers: @routers.values.map(&:to_h),
         links: @links.map { |l| { from: l.from, to: l.to, metric: l.metric, state: (l.up? ? nil : 'down') }.compact }
       }
@@ -234,14 +237,19 @@ module OSPFv2
     # label 1048575 or start below 16 (the reserved labels).
     def configure_segment_routing(opts = {})
       opts = (opts || {}).transform_keys(&:to_sym)
-      unknown = opts.keys - %i[srgb srlb]
+      unknown = opts.keys - %i[srgb srlb adj_sids]
       raise Error, "segment_routing: unknown key(s) #{unknown.join(', ')}" unless unknown.empty?
       srgb = opts.key?(:srgb) ? block(opts[:srgb], 'segment_routing.srgb') : SRGB.dup
       srlb = opts.key?(:srlb) ? block(opts[:srlb], 'segment_routing.srlb') : SRLB.dup
       if srgb[0] < srlb.sum && srlb[0] < srgb.sum
         raise Error, "segment_routing: the srgb #{srgb[0]}-#{srgb.sum - 1} and the srlb #{srlb[0]}-#{srlb.sum - 1} overlap"
       end
+      adj = opts.fetch(:adj_sids, 1)
+      unless [1, 2].include?(adj)
+        raise Error, "segment_routing.adj_sids: 1, or 2 for a second with B set (RFC 8665 6.1), got #{adj.inspect}"
+      end
       @segment_routing = { srgb: srgb, srlb: srlb }
+      @segment_routing[:adj_sids] = 2 if adj == 2
       self
     end
 

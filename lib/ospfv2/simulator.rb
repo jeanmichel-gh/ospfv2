@@ -315,21 +315,67 @@ module OSPFv2
       end
     end
 
-    # Flushes every fault LSA sent (RFC 2328 14.1: MaxAge).
+    # Floods TI-LFA's topology +name+ (Fault::TI_LFA_TOPOLOGIES;
+    # docs/design/ti-lfa.md, step 4b) behind the simulator: its routers'
+    # LSAs as Fault.ti_lfa_lsas builds them, the PLR linked to the
+    # simulator at metric 1, and the simulator's router-LSA linked back.
+    # The router under test then holds the whole area, and TI-LFA computed
+    # from its database at the PLR must give the entry's repair. Sent as
+    # fault LSAs: one load at a time, and fault_clear flushes it.
+    def ti_lfa_topology(name)
+      entry = Fault.ti_lfa_topology(name)
+      synchronize do
+        lsas = Fault.ti_lfa_lsas(name, attach: rid_s(settings.router_id), seq: @ti_lfa_seq = (@ti_lfa_seq || 0x8000_0000) + 1)
+        fresh = lsas.to_h { [[_1.type, _1.ls_id, _1.advr], _1] }
+        # What the last load sent and this one does not is flushed; the
+        # rest is replaced by the newer instance. Flushing it too would send
+        # a second instance at once, which RFC 2328 section 13 (5a) has the
+        # receiver discard within MinLSArrival.
+        gone = @faults.except(*fresh.keys).values.map { _1.with_age(OSPFv2::MaxAge) }
+        @faults.replace(fresh)
+        attach = Fault.ti_lfa_attach(name)
+        detach unless @attach == attach
+        unless @attach
+          @attach = attach
+          @sim_lsa << { router_link_type: :point_to_point, link_id: attach[:id], link_data: attach[:data], metric: attach[:metric] }
+          reoriginate(@sim_lsa, "topology #{name}")
+        end
+        sent = @neighbor&.adjacent? ? true : false
+        @neighbor.flood((gone + lsas).map { FaultLsa.new(_1) }) if sent
+        row = { case: name, description: entry[:description], rfc: entry[:rfc], plr: entry[:plr],
+                failure: entry[:failure], destination: entry[:destination], expect: entry[:expect],
+                lsas: lsas.size, sent: sent }
+        event :lsdb, "topology #{name}: #{lsas.size} LSAs#{sent ? '' : ', not sent: no adjacency'}", row
+        row
+      end
+    end
+
+    # Flushes every fault LSA sent (RFC 2328 14.1: MaxAge), and the link to
+    # a topology's PLR.
     def fault_clear
       synchronize do
         lsas = @faults.values.map { _1.with_age(OSPFv2::MaxAge) }
         @faults.clear
         @neighbor.flood(lsas.map { FaultLsa.new(_1) }) if @neighbor&.adjacent? && !lsas.empty?
+        detach
         event :lsdb, "faults cleared: #{plural(lsas.size, 'LSA')} flushed", cleared: lsas.size
         { cleared: lsas.size }
       end
     end
 
+    # Takes the simulator's link to a topology's PLR out of its router-LSA.
+    def detach
+      return unless @attach
+
+      @sim_lsa.links.delete_if { |l| l.router_link_type.to_i == 1 && l.link_id.to_ip == @attach[:id] }
+      @attach = nil
+      reoriginate(@sim_lsa, 'topology cleared')
+    end
+
     # The catalog, and the fault LSAs sent and not cleared.
     def faults
       synchronize do
-        { catalog: Fault.catalog.map { _1.except(:build) },
+        { catalog: Fault.catalog.map { _1.except(:build) }, topologies: Fault.ti_lfa_topologies.map { _1.except(:topology) },
           sent: @faults.map { |_, l| fault_row(nil, l) } }
       end
     end
@@ -810,10 +856,18 @@ module OSPFv2
         l = ls.lsdb_link
         ends = [[l.router_id.to_i, l.neighbor_id.to_i, l.local_prefix], [l.neighbor_id.to_i, l.router_id.to_i, l.remote_prefix]]
         @sr_link_lsas[ls.id] = ends.map do |rid, nbr, prefix|
-          label = adj[rid]
+          vl = Core::ExtendedLink::AdjSid::V | Core::ExtendedLink::AdjSid::L
+          subs = []
+          # Two per link end, as FRR sends: one with B set (RFC 8665 6.1,
+          # eligible for protection) before the one without, so a test sees
+          # ospfd's TI-LFA take the one without (RFC 9855 section 9).
+          if sr[:adj_sids] == 2
+            subs << Core::ExtendedLink::AdjSid.new(flags: Core::ExtendedLink::AdjSid::B | vl, sid: adj[rid])
+            adj[rid] += 1
+          end
+          subs << Core::ExtendedLink::AdjSid.new(flags: vl, sid: adj[rid])
           adj[rid] += 1
-          sub = Core::ExtendedLink::AdjSid.new(flags: Core::ExtendedLink::AdjSid::V | Core::ExtendedLink::AdjSid::L, sid: label)
-          link = Core::ExtendedLink::Link.new(link_type: 1, link_id: rid_s(nbr), link_data: prefix.to_s.split('/').first, subs: [sub])
+          link = Core::ExtendedLink::Link.new(link_type: 1, link_id: rid_s(nbr), link_data: prefix.to_s.split('/').first, subs: subs)
           lsa = sr_lsa(rid, 8, oid[rid] += 1, Core::ExtendedLink::Body.new(tlvs: [link]))
           @ls_db << lsa
           lsa
