@@ -30,13 +30,20 @@ module OSPFv2
     IMPLICIT_NULL = 3
 
     # One kernel route. +next_hops+ are [interface, gateway, label]:
-    # gateway an Integer, label the MPLS label pushed on the way out or
-    # nil (an [interface, gateway] pair has none). Sorted so equal routes
-    # compare equal.
+    # gateway an Integer, label the MPLS label pushed on the way out, a
+    # stack of them top first (a TI-LFA backup's), or nil (an [interface,
+    # gateway] pair has none). A stack of one is its label, an empty one
+    # nil, so a route compares equal however it was built. Sorted so
+    # equal routes compare equal.
     Route = Struct.new(:prefix, :prefix_len, :next_hops, :metric) do
       def initialize(prefix, prefix_len, next_hops, metric)
-        hops = next_hops.map { |i, g, l| [i, g, l] }.sort_by { |i, g, _| [i.to_s, g.to_i] }
+        hops = next_hops.map { |i, g, l| [i, g, Route.label(l)] }.sort_by { |i, g, _| [i.to_s, g.to_i] }
         super(prefix, prefix_len, hops.freeze, metric)
+      end
+
+      def self.label(l)
+        return l unless l.is_a?(Array)
+        l.size > 1 ? l.dup.freeze : l.first
       end
 
       def key = [prefix, prefix_len]
@@ -45,7 +52,7 @@ module OSPFv2
       # prefix at two metrics is two routes.
       def kernel_key = [prefix, prefix_len, metric]
       def dest_s = "#{Core::Addr.to_s(prefix)}/#{prefix_len}"
-      def hops_s = next_hops.map { |i, g, l| (g ? "via #{Core::Addr.to_s(g)} #{i}" : "dev #{i}") + (l ? " push #{l}" : '') }.join(', ')
+      def hops_s = next_hops.map { |i, g, l| (g ? "via #{Core::Addr.to_s(g)} #{i}" : "dev #{i}") + (l ? " push #{Array(l).join('/')}" : '') }.join(', ')
       def to_s = "#{dest_s} #{hops_s} metric #{metric}"
     end
 

@@ -2,7 +2,7 @@
 
 Status: approved by the owner, merged in #85 (2026-12-04). The open
 questions at the end keep their recommended answers until the owner
-changes them. Step 1 is built (#87), and 2a, below.
+changes them. Step 1 is built (#87), 2a (#89) and 2b, below.
 
 This is step 6 of `docs/design/sr-ospf.md`, left there for "a spec of
 its own", and step 10 of `docs/design/flex-algo.md`, TI-LFA per
@@ -792,6 +792,42 @@ One topic each, in ospfv2 unless said, in this order:
        off, a refused commit, ospf-cli's forms); `model_test.rb`.
    - 2b. Backup routes in the kernel at the metric plus 100, the
      sysctls, `show.fib`'s rows; the netlink octets and the kernel test.
+
+     As built:
+     - `Fib::Manager` puts each `Backup` in as a second route at the
+       metric plus `BACKUP_OFFSET`, 100, one next hop; with the routes it
+       diffs, holds through a restart and reconciles. `backups_on` turns
+       it on, as `labels_on` does label routes; the daemon sets it from
+       `System#ti_lfa`, IPv4's `ignore_routes_with_linkdown` on all,
+       default and each TI-LFA interface. A backup with labels needs
+       `labels_on`.
+     - A next hop's label in `Fib::Route` may be a stack, top first; one
+       label is that label, none is nil, so a dump compares equal.
+       `Fib::Netlink` sends a stack in one `MPLS_IPTUNNEL_DST`, the
+       bottom-of-stack bit on the last entry, and reads it back.
+     - The instance tells the FIB when a backup's next hop or labels
+       change with no route or label of ours changing: a neighbor's
+       SRGB moving does that. `TiLfa::Backups#installable` is what is
+       compared.
+     - `show.fib`: a backup row has `backup: true`, and its hops
+       `labels`, a list. `show.ti_lfa`'s `kernel` is whether the FIB
+       installs them. ospf-cli's kernel forms say "TI-LFA backup".
+     - A commit is refused when the kernel metric leaves no room at
+       plus 100.
+     - Tests:
+       - `test/unit/fib/netlink_test.rb`: the octets of `ip route add
+         ... encap mpls 18005/17004/16002 ... metric 120`, captured
+         with strace on ospflab, 2026-12-05.
+       - `test/unit/daemon/ti_lfa_test.rb`: the kernel's routes,
+         `show.fib`, the sysctls refused, no MPLS, the backup
+         withdrawn, a backup that alone changes (sabotaged: without the
+         notify it waits for the 60 s reconcile, and fails).
+       - `test/unit/daemon/system_ti_lfa_test.rb`.
+       - `test/integration/kernel_backup_test.rb`, as root: a route and
+         its backup through `Fib::Netlink` in namespaces, the primary's
+         far end down, and the kernel takes the backup within a second
+         and goes back when carrier returns. With `System#ti_lfa`
+         sabotaged to write 0, the kernel kept the dead route.
    - 2c. Carrier loss kills the neighbors at once: `IFF_RUNNING` and an
      `RTNLGRP_LINK` subscription, with a test that fails before it (a
      veth's far end down, the neighbor gone before the dead interval).

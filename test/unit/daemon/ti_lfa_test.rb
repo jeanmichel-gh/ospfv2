@@ -8,7 +8,8 @@ require 'ospfv2/command_line/shell'
 
 # TI-LFA in ospfd, step 2a of docs/design/ti-lfa.md: the statements, the
 # backups in show.routes and show.labels, show.ti_lfa and the ti_lfa
-# event. On the fake clock over Hub; nothing is installed.
+# event; and 2b, the backups in the kernel (Fib::Memory) at the metric
+# plus 100, the sysctls, show.fib's rows. On the fake clock over Hub.
 #
 #   ospfd 1.1.1.1 --eth1 [LAN 10.0.0.0/24]-- 2.2.2.2
 #        |  eth2 10.0.13.0/30                  | 10.0.23.0/30
@@ -91,7 +92,7 @@ class TestDaemonTiLfa < Test::Unit::TestCase
     assert_equal r[:backup], label[:backup], "the Prefix-SID's label route"
 
     t = @d.views.ti_lfa
-    assert_equal [true, false, 30, ['eth1']], t.values_at(:enabled, :kernel, :maximum_labels, :interfaces)
+    assert_equal [true, true, 30, ['eth1']], t.values_at(:enabled, :kernel, :maximum_labels, :interfaces)
     row = t[:areas]['0.0.0.0'][:protecting].first
     assert_equal({ interface: 'eth1', neighbor: '2.2.2.2:10.0.0.2', mode: 'link', protected: 1, ecmp: 1, fallback: 0,
                    unprotected: {}, algorithm: 0 }, row, 'the network by its show.topology id; 10.0.23.0/30 at 20 both ways')
@@ -136,7 +137,7 @@ class TestDaemonTiLfa < Test::Unit::TestCase
     daemon(BASE + TI_LFA)
     sh = CommandLine::Shell.new(CommandLine::LocalClient.new(Daemon::Api.new(@d, path: '/unused')))
     cov = sh.execute('show ospf backup coverage')
-    assert_match(/at most 30 labels; backups computed, not installed/, cov)
+    assert_match(/at most 30 labels; backups in the kernel/, cov)
     assert_match(/^eth1\s+2\.2\.2\.2:10\.0\.0\.2\s+link\s+1\s+1\s+-$/, cov)
     assert_equal cov, sh.execute('show ip ospf fast-reroute prefix-summary')
     spf = sh.execute('show ospf backup spf')
@@ -145,5 +146,77 @@ class TestDaemonTiLfa < Test::Unit::TestCase
     assert_match(%r{^10\.0\.23\.0/30\s+another primary next hop \(ECMP\)$}, spf)
     assert_equal spf, sh.execute('show ip ospf rib')
     assert_equal 'TI-LFA is off', CommandLine::Format.render(:ti_lfa, :junos, { 'enabled' => false })
+  end
+
+  # ---- step 2b: the kernel ----
+
+  def kernel = @d.fib.backend.table
+
+  def backup_route
+    kernel[[Core::Addr.to_i('2.2.2.2'), 32, 120]]
+  end
+
+  # The backup beside its route, at 20 + 100, one next hop pushing its
+  # labels; the sysctls asked for the TI-LFA interface; show.fib's row.
+  def test_the_backup_goes_into_the_kernel
+    daemon(BASE + TI_LFA)
+    assert_equal [['eth1']], @system.ti_lfa_calls.uniq
+    primary = kernel[[Core::Addr.to_i('2.2.2.2'), 32, 20]]
+    assert_equal [['eth1', Core::Addr.to_i('10.0.0.2'), nil]], primary.next_hops
+    assert_equal [['eth2', Core::Addr.to_i('10.0.13.2'), 18_002]], backup_route.next_hops
+    refute kernel.key?([Core::Addr.to_i('10.0.23.0'), 30, 120]), 'ECMP: no backup route'
+    row = @d.views.fib[:routes].find { _1[:prefix] == '2.2.2.2/32' && _1[:metric] == 120 }
+    assert_equal [true, :installed, [{ interface: 'eth2', gateway: '10.0.13.2', labels: [18_002] }]],
+                 row.values_at(:backup, :state, :want)
+    refute @d.views.fib[:routes].find { _1[:prefix] == '2.2.2.2/32' && _1[:metric] == 20 }.key?(:backup)
+    sh = CommandLine::Shell.new(CommandLine::LocalClient.new(Daemon::Api.new(@d, path: '/unused')))
+    assert_match(%r{^2\.2\.2\.2/32 +\*\[OSPF/10\] metric 20, TI-LFA backup, kernel metric 120, push 18002$},
+                 sh.execute('show route protocol ospf'))
+    assert_match(/via 10\.0\.13\.2, eth2, TI-LFA backup, kernel metric 120, push 18002$/, sh.execute('show ip route ospf'))
+  end
+
+  # The host refuses the sysctls: computed and shown, not installed, and
+  # said once.
+  def test_without_the_sysctls_nothing_is_installed
+    @system.ti_lfa_answer = 'Permission denied'
+    daemon(BASE + TI_LFA)
+    assert_nil backup_route
+    assert_equal false, @d.views.ti_lfa[:kernel]
+    assert route('2.2.2.2/32')[:backup], 'still computed'
+  end
+
+  # A backup that pushes labels needs the host to take MPLS.
+  def test_without_mpls_a_labelled_backup_stays_out
+    @system.mpls_answer = 'no mpls_router'
+    daemon(BASE + TI_LFA)
+    assert_nil backup_route
+  end
+
+  # Off by commit, or the route gone: its backup leaves the kernel.
+  def test_a_backup_is_withdrawn
+    daemon(BASE + TI_LFA)
+    assert backup_route
+    @loop.call { @b.remove_interface('lo') }
+    assert @loop.run_until(60) { backup_route.nil? }
+    refute kernel.key?([Core::Addr.to_i('2.2.2.2'), 32, 20])
+  end
+
+  def test_off_by_commit_withdraws_the_backups
+    daemon(BASE + TI_LFA)
+    assert backup_route
+    assert_empty @d.configure(['delete protocols ospf area 0 interface eth1 post-convergence-lfa'])
+    assert @d.commit[:ok]
+    assert_nil backup_route
+    assert_equal false, @d.fib.backups_on
+  end
+
+  # 3.3.3.3 moves its SRGB: only the backup's label changes, no route and
+  # no label of ours, and the kernel follows.
+  def test_a_backup_alone_changes
+    daemon(BASE + TI_LFA)
+    assert_equal 18_002, backup_route.next_hops[0][2]
+    @loop.call { @c.segment_routing = { srgb: [19_000, 8_000], srlb: [15_000, 1_000], index: 3 } }
+    # Within seconds, not at the FIB's reconcile (60 s), which would hide it.
+    assert @loop.run_until(10) { backup_route&.next_hops&.dig(0, 2) == 19_002 }, backup_route.inspect
   end
 end

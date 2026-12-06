@@ -219,4 +219,19 @@ class TestConfigModel < Test::Unit::TestCase
     assert_equal({}, m.ti_lfa[:interfaces])
     assert_include m.warnings, 'interface lo: passive, so post-convergence-lfa has no neighbor to protect'
   end
+
+  # A backup goes in at the kernel metric plus 100: the metric must leave
+  # room for it.
+  def test_post_convergence_lfa_needs_room_above_the_kernel_metric
+    lines = ['set routing-options router-id 1.1.1.1', SPR, "#{BSO} use-post-convergence-lfa",
+             "#{BSO} use-source-packet-routing", PCL]
+    e = errors(*lines, 'set routing-options kernel metric 4294967200')
+    assert_include e, 'interface eth1: post-convergence-lfa: backups go into the kernel at the metric plus 100, ' \
+                      'so routing-options kernel metric must be 4294967195 or less'
+    assert Model.new(Tree.parse((lines + ['set routing-options kernel metric 4294967195']).join("\n"))).ti_lfa
+    assert Model.new(Tree.parse((lines + ['set routing-options kernel metric 4294967200',
+                                          'set routing-options kernel no-install']).join("\n"))).ti_lfa, 'nothing installed'
+    require 'ospfv2/fib'
+    assert_equal OSPFv2::Fib::Manager::BACKUP_OFFSET, Model::BACKUP_OFFSET
+  end
 end

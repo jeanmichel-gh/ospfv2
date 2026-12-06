@@ -480,13 +480,27 @@ so the repair avoids the whole segment (RFC 5286 section 3.3).
 After each SPF run and label table, each intra-area route whose next hops all leave on a
 protected interface gets a backup: a next hop and the labels, top first, as RFC 9855
 section 7.1 has them. A route with another next hop is ECMP. Inter-area and external
-routes, and routes through a virtual link, are unprotected for now. The backups are
-computed and shown, **not installed yet**: that is step 2b of `docs/design/ti-lfa.md`.
+routes, and routes through a virtual link, are unprotected for now.
+
+With routes going into the kernel, each backup goes in beside its route, at the kernel
+metric plus 100 (120 by default), with ospfd's protocol id: one next hop, its labels in
+one `encap mpls`. ospfd sets `net.ipv4.conf.{all,default,IF}.ignore_routes_with_linkdown`
+to 1 for each TI-LFA interface, so when a link loses carrier the kernel passes over the
+route through it and takes the backup, with no daemon in the way. When it cannot set
+them, it says why once, and the backups are computed and shown only. A backup that
+pushes labels needs the host to take MPLS too (above). Label routes have no backup in
+the kernel: they switch when ospfd converges. A commit is refused with a kernel `metric`
+above 4294967195, which leaves no room for the backups.
+
+ospfd does not yet take a neighbor down when its link loses carrier (step 2c of
+`docs/design/ti-lfa.md`): it waits for BFD or the dead interval before it converges.
 
 `show.routes` gives a covered route `backup` (`address`, `interface`, `labels`, `case`,
 `protects`, `path`, `p`, `q`), or `{ "ecmp": true }`, or `unprotected` with the reason;
 `show.labels` the same on a Prefix-SID's label route. `show.ti_lfa` gives per area the
-trees, the time, and each protected interface's counts. In ospf-cli: `show ospf backup
+trees, the time, each protected interface's counts, and `kernel`: whether the backups go
+into the kernel. `show.fib` gives each backup route as a row with `backup: true`, its
+next hop's `labels` a list, top first. In ospf-cli: `show ospf backup
 coverage` and `show ospf backup spf`, or `show ip ospf fast-reroute prefix-summary` and
 `show ip ospf rib`.
 

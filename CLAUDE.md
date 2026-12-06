@@ -272,6 +272,7 @@ bundle exec rake test                        # unit and integration; what CI's t
 bundle exec rake test:integration            # two simulators over the in-memory segment
 bundle exec ruby -Ilib -Itest test/unit/core/spf_test.rb   # one file
 sudo -E env "PATH=$PATH" OSPFV2_FRR=1 bundle exec ruby -Ilib -Itest test/integration/frr_interop_test.rb
+sudo -E env "PATH=$PATH" bundle exec ruby -Ilib -Itest test/integration/kernel_backup_test.rb   # a TI-LFA backup taken on carrier loss; root, mpls_iptunnel
 test/lab/lab_test.sh                         # the compose lab end to end; Docker, minutes
 test/lab/bfd_test.sh                         # the BFD interop lab with FRR, and its gate; containerlab
 ```
@@ -476,7 +477,7 @@ them. The build order:
 | 3 | Extended prefix and link LSAs (RFC 7684) | Done, #71: codec and reading; origination is step 4's |
 | 4 | SR-MPLS (RFC 8665): SIDs, the label table, label routes by netlink | Done: configuration and origination (#72), `show.database` detail for opaque LSAs (#73), calculation and API (#74), forwarding (#75) |
 | 5 | The simulator sends SR LSAs | Done, #76 |
-| 6 | TI-LFA | Its own spec, `docs/design/ti-lfa.md`, approved (#85); step 1 built (#87), 2a built |
+| 6 | TI-LFA | Its own spec, `docs/design/ti-lfa.md`, approved (#85); step 1 built (#87), 2a (#89), 2b built |
 | 8 | The labs: `ospf-sr` (main), `ospf-sr-frr` (interop), `test/lab/sr_test.sh` and CI's `sr` job | Done, #77; the kernel label test in the `sr` job, #79 |
 
 The dissector's RI and extended LSA TLVs, each with its `key`, are #80
@@ -503,8 +504,10 @@ Specified in `docs/design/ti-lfa.md` (approved, #85, 2026-12-04).
 Step 1 is built (#87): the graph and the computation, `core/ti_lfa.rb`
 and `core/ti_lfa/graph.rb`. Step 2a is built: the statements, each
 route's backup (`core/ti_lfa/backups.rb`), `show.ti_lfa`, the `ti_lfa`
-event and ospf-cli's forms. Nothing is installed yet (2b), and carrier
-loss does not yet kill the neighbors (2c). It ports isisd's graph and computation, reads
+event and ospf-cli's forms. Step 2b is built: each backup in the kernel
+at the metric plus 100, with `ignore_routes_with_linkdown` set, so the
+kernel takes it when carrier goes. Carrier loss does not yet kill the
+neighbors (2c). It ports isisd's graph and computation, reads
 OSPF's areas, network vertices and extended link Adj-SIDs, and installs
 IP backups in the kernel as isisd does. It holds flex-algo's step 10,
 TI-LFA per algorithm. FRR 10.7.1's ospfd, measured there, gives repair

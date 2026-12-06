@@ -58,6 +58,26 @@ module OSPFv2
         "the MPLS settings cannot be written: #{e.message}"
       end
 
+      PROC_NET = '/proc/sys/net'
+
+      # Makes the host take TI-LFA's backup routes when a link loses
+      # carrier, as isisd's Router::Host#ti_lfa: ignore_routes_with_linkdown
+      # on all, default and each of +interfaces+, so the kernel passes over
+      # a route whose link is down and takes the backup at a worse metric,
+      # with no daemon in the way. IPv4 only: ospfd has no IPv6 routes.
+      # Returns nil, or why not. Left set when TI-LFA is turned off: with no
+      # backup route it changes nothing.
+      def ti_lfa(interfaces, proc_net: PROC_NET)
+        (%w[all default] + interfaces).each do |name|
+          path = File.join(proc_net, 'ipv4', 'conf', name, 'ignore_routes_with_linkdown')
+          next unless File.exist?(path)
+          File.write(path, "1\n")
+        end
+        nil
+      rescue SystemCallError => e
+        "net.ipv4.conf.*.ignore_routes_with_linkdown cannot be written: #{e.message}"
+      end
+
       STATIC_PROTOCOLS = [3, 4].freeze # RTPROT_BOOT (ip route add), RTPROT_STATIC
 
       # Static routes in the main table, as [prefix, prefix_len] Integers;
@@ -101,6 +121,15 @@ module OSPFv2
       def mpls(interfaces, highest:)
         (@mpls_calls ||= []) << [interfaces, highest]
         @mpls_answer
+      end
+
+      # What ti_lfa answers: nil (the sysctls are set), or why not.
+      attr_accessor :ti_lfa_answer
+      attr_reader :ti_lfa_calls
+
+      def ti_lfa(interfaces)
+        (@ti_lfa_calls ||= []) << interfaces
+        @ti_lfa_answer
       end
       def links = @links.dup
     end
