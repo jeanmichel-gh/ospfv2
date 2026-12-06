@@ -115,7 +115,8 @@ bin/                 ospfv2, ospfd, ospf-cli
 test/unit/           unit tests, roughly by source folder
 test/integration/    two simulators over the in-memory segment, and the
                      FRR interop tests in network namespaces
-test/support/        the FRR namespace harness, netlink probe, and
+test/support/        the FRR namespace harness, ti_lfa_lab.rb (TI-LFA's
+                     catalog in namespaces), netlink probe, and
                      routescope_vocabulary.rb: what routescope reads from ospfd
 test/lab/            the lab tests, in shell: compose, clab, srl, bgp, bfd; pull.sh,
                      the image pulls CI makes, retried; bases.sh, the base
@@ -277,6 +278,7 @@ bundle exec rake test:integration            # two simulators over the in-memory
 bundle exec ruby -Ilib -Itest test/unit/core/spf_test.rb   # one file
 sudo -E env "PATH=$PATH" OSPFV2_FRR=1 bundle exec ruby -Ilib -Itest test/integration/frr_interop_test.rb
 sudo -E env "PATH=$PATH" bundle exec ruby -Ilib -Itest test/integration/kernel_backup_test.rb   # a TI-LFA backup taken on carrier loss, and ospfd hearing it; root, mpls_iptunnel
+sudo -E env "PATH=$PATH" OSPFV2_FRR=1 bundle exec ruby -Ilib -Itest test/integration/frr_ti_lfa_test.rb   # TI-LFA's catalog on real routers in namespaces; root, minutes
 test/lab/lab_test.sh                         # the compose lab end to end; Docker, minutes
 test/lab/bfd_test.sh                         # the BFD interop lab with FRR, and its gate; containerlab
 ```
@@ -481,7 +483,7 @@ them. The build order:
 | 3 | Extended prefix and link LSAs (RFC 7684) | Done, #71: codec and reading; origination is step 4's |
 | 4 | SR-MPLS (RFC 8665): SIDs, the label table, label routes by netlink | Done: configuration and origination (#72), `show.database` detail for opaque LSAs (#73), calculation and API (#74), forwarding (#75) |
 | 5 | The simulator sends SR LSAs | Done, #76 |
-| 6 | TI-LFA | Its own spec, `docs/design/ti-lfa.md`, approved (#85); step 1 built (#87), 2a (#89), 2b (#91), 2c (#92), 3 (#93), 4a (#94), 4b (#95), 4c built |
+| 6 | TI-LFA | Its own spec, `docs/design/ti-lfa.md`, approved (#85); step 1 built (#87), 2a (#89), 2b (#91), 2c (#92), 3 (#93), 4a (#94), 4b (#95), 4c (#96), 5a built |
 | 8 | The labs: `ospf-sr` (main), `ospf-sr-frr` (interop), `test/lab/sr_test.sh` and CI's `sr` job | Done, #77; the kernel label test in the `sr` job, #79 |
 
 The dissector's RI and extended LSA TLVs, each with its `key`, are #80
@@ -518,7 +520,9 @@ with the link's backup as a fallback. Step 4a is built: the catalog,
 `fault/ti_lfa.rb`, held to the computation. Step 4b is built: the
 simulator floods a topology through `/api/fault`, and ospfd's database
 gives each entry's repair. Step 4c is built: `/api/behave`, the
-simulator's `flap`, `stale_lsa` and `srgb_change`. Step 5, FRR, is next. It
+simulator's `flap`, `stale_lsa` and `srgb_change`. Step 5a is built: the
+catalog on real routers in namespaces (`test/support/ti_lfa_lab.rb`),
+ospfd at every node; 5b, FRR as PLR and bystander, is next. It
 ports isisd's graph and computation, reads
 OSPF's areas, network vertices and extended link Adj-SIDs, and installs
 IP backups in the kernel as isisd does. It holds flex-algo's step 10,

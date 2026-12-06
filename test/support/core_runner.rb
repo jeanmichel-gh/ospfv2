@@ -29,6 +29,11 @@
 # router_information, extended_prefixes and extended_links are area 0's, as
 # the Instance methods of those names read them.
 #
+# "ti_lfa": {"interfaces": {"toF": "link", "toN": "node"}} turns on TI-LFA
+# on those interfaces (docs/design/ti-lfa.md); STATE's ti_lfa gives each
+# route's backup by prefix: its interface, gateway, labels top first, case
+# and fallback; or {"ecmp": true}; or {"unprotected": reason}.
+#
 # With "fib": true the routes go into the namespace's kernel table over
 # netlink (protocol 89, main table), and SIGTERM withdraws them.
 #
@@ -93,6 +98,12 @@ loop_.call { router.sr_capabilities = config[:sr] } if config[:sr]
 # adds the loopback that holds the Node-SID.
 loop_.call { router.segment_routing = config[:segment_routing] } if config[:segment_routing]
 loop_.call { router.start }
+if config[:ti_lfa]
+  t = config[:ti_lfa]
+  cfg = { interfaces: t.fetch(:interfaces).to_h { |k, v| [k.to_s, v.to_sym] } }
+  cfg[:maximum_labels] = t[:maximum_labels] if t[:maximum_labels]
+  loop_.call { router.ti_lfa = cfg }
+end
 if config[:opaque_lsas]
   list = config[:opaque_lsas].map { |o| o.merge(body: [o.fetch(:body)].pack('H*')) }
   loop_.call { router.opaque_lsas = list }
@@ -138,7 +149,17 @@ until stop
       router_information: router.opaque? ? router.router_information(0) : {},
       extended_prefixes: router.opaque? ? router.extended_prefixes(0) : {},
       extended_links: router.opaque? ? router.extended_links(0) : {},
-      labels: (router.sr_labels&.entries || {}).values.map { |e| { label: e.label, op: e.op, kind: e.kind, fec: e.fec, next_hops: e.next_hops } }
+      labels: (router.sr_labels&.entries || {}).values.map { |e| { label: e.label, op: e.op, kind: e.kind, fec: e.fec, next_hops: e.next_hops } },
+      ti_lfa: (router.ti_lfa_backups&.routes || {}).to_h do |prefix, b|
+        v = case b
+            when OSPFv2::Core::TiLfa::Backups::Backup
+              { interface: b.interface, gateway: OSPFv2::Core::Addr.to_s(b.gateway), labels: b.labels,
+                case: b.repair.case.to_s, fallback: b.fallback ? true : nil }.compact
+            when OSPFv2::Core::TiLfa::Backups::Ecmp then { ecmp: true }
+            else { unprotected: b.reason.to_s }
+            end
+        [prefix.to_s, v]
+      end
     }
   end
   tmp = "#{state_file}.tmp"
