@@ -248,8 +248,20 @@ module LSDB
     
     #FIXME: don't use find_all ?????
     def refresh
-      all.find_all {|l| l.refresh(advertised_routers, ls_refresh_time) }
+      all.find_all {|l| !stale?(l.advertising_router) && l.refresh(advertised_routers, ls_refresh_time) }
     end 
+
+    # Router IDs, as Integers, whose LSAs the simulator holds as they were
+    # (the stale_lsa behaviour, docs/design/ti-lfa.md step 4c): never
+    # refreshed, and let go when the router under test flushes them at
+    # MaxAge (RFC 2328 section 14).
+    def stale
+      @stale ||= Set.new
+    end
+
+    def stale?(id)
+      !@stale.nil? && @stale.include?(id.to_i)
+    end
     
     def refresh2(age)
       all.each {|l| l.refresh2(advertised_routers, age) }
@@ -284,7 +296,13 @@ module LSDB
           else
             case ours <=> lsa
             when 0  then implied_ack ? implied_ack.call(ours) : ls_ack(ours)
-            when -1 then ours.force_refresh(lsa.sequence_number)
+            when -1
+              # A stale router's LSA, aged out where it was sent: take the
+              # flush, where any other is generated again past it (13.4).
+              next ours.force_refresh(lsa.sequence_number) unless stale?(lsa.advertising_router) && lsa.maxaged?
+
+              ours.maxage
+              @ls_db.delete(ours.key)
             end
           end
         elsif lsa.maxaged?
@@ -312,7 +330,7 @@ module LSDB
         if advertised_routers.has?(dd_lsa.advertising_router)
           if ours.nil?
             ls_req_list.store(dd_lsa.key, 0)
-          elsif (ours <=> dd_lsa) < 0
+          elsif (ours <=> dd_lsa) < 0 && !stale?(dd_lsa.advertising_router)
             ours.force_refresh(dd_lsa.sequence_number)
           end
         elsif ours.nil? || (ours <=> dd_lsa) < 0

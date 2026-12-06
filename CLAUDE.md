@@ -83,7 +83,8 @@ core/                the router. instance.rb is one router; interface,
 fault.rb             OSPFv2::Fault: opaque, SR and flex-algo LSAs wrong on purpose,
                      one per Validation rule; the simulator floods them.
                      fault/ti_lfa.rb, TI-LFA's topologies, each with
-                     the repair the RFC expects
+                     the repair the RFC expects; fault/behaviours.rb,
+                     what the simulator does over time (/api/behave)
 fib.rb, fib/         routes into the kernel: Manager decides, a backend
                      installs. netlink.rb on Linux, memory.rb in tests
 config/              the Junos style configuration: schema.rb is the
@@ -480,7 +481,7 @@ them. The build order:
 | 3 | Extended prefix and link LSAs (RFC 7684) | Done, #71: codec and reading; origination is step 4's |
 | 4 | SR-MPLS (RFC 8665): SIDs, the label table, label routes by netlink | Done: configuration and origination (#72), `show.database` detail for opaque LSAs (#73), calculation and API (#74), forwarding (#75) |
 | 5 | The simulator sends SR LSAs | Done, #76 |
-| 6 | TI-LFA | Its own spec, `docs/design/ti-lfa.md`, approved (#85); step 1 built (#87), 2a (#89), 2b (#91), 2c (#92), 3 (#93), 4a (#94), 4b built |
+| 6 | TI-LFA | Its own spec, `docs/design/ti-lfa.md`, approved (#85); step 1 built (#87), 2a (#89), 2b (#91), 2c (#92), 3 (#93), 4a (#94), 4b (#95), 4c built |
 | 8 | The labs: `ospf-sr` (main), `ospf-sr-frr` (interop), `test/lab/sr_test.sh` and CI's `sr` job | Done, #77; the kernel label test in the `sr` job, #79 |
 
 The dissector's RI and extended LSA TLVs, each with its `key`, are #80
@@ -516,7 +517,8 @@ dead interval. Step 3 is built: `node-protection`, against the neighbor,
 with the link's backup as a fallback. Step 4a is built: the catalog,
 `fault/ti_lfa.rb`, held to the computation. Step 4b is built: the
 simulator floods a topology through `/api/fault`, and ospfd's database
-gives each entry's repair. 4c, the simulator's behaviours, is next. It
+gives each entry's repair. Step 4c is built: `/api/behave`, the
+simulator's `flap`, `stale_lsa` and `srgb_change`. Step 5, FRR, is next. It
 ports isisd's graph and computation, reads
 OSPF's areas, network vertices and extended link Adj-SIDs, and installs
 IP backups in the kernel as isisd does. It holds flex-algo's step 10,

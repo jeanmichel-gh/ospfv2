@@ -80,6 +80,7 @@ module OSPFv2
       @held = {}         # key => { due:, floor:, why: }, an instance MinLSInterval holds
       @faults = {}       # [type, ls_id, advr] => the last fault LSA sent (OSPFv2::Fault)
       @releaser = nil    # the thread that sends held instances when due
+      @behaviour = nil   # the behaviour running (Fault::BEHAVIOURS)
       @log = log || StringIO.new
       build_lsdb
       build_neighbor(transport, debug)
@@ -102,6 +103,13 @@ module OSPFv2
       @flaps.each_value(&:kill)
       @flaps.clear
       synchronize do
+        # A flap's script ends with the neighbor; what stale_lsa and
+        # srgb_change hold stays until behave_stop.
+        if (b = @behaviour) && b[:thread]
+          b[:thread].kill
+          @behaviour = nil
+          event :behaviour, "behaviour #{b[:name]} ended: the neighbor stopped", name: b[:name]
+        end
         settle_held
         @neighbor.stop
         event :info, 'neighbor stopped'
@@ -125,7 +133,7 @@ module OSPFv2
 
     def link_down(ref)
       synchronize do
-        l = find_link(ref)
+        l = refuse_stale(find_link(ref))
         next l unless l.up?
         l.down!
         reoriginate @ls_db.link_down(l.lsdb_link), "link #{l.name} down"
@@ -137,7 +145,7 @@ module OSPFv2
 
     def link_up(ref)
       synchronize do
-        l = find_link(ref)
+        l = refuse_stale(find_link(ref))
         next l if l.up?
         l.up!
         reoriginate @ls_db.link_up(l.lsdb_link), "link #{l.name} up"
@@ -152,7 +160,7 @@ module OSPFv2
       metric = Integer(metric, exception: false) || raise(ArgumentError, "metric #{metric.inspect}: a number")
       raise ArgumentError, "metric #{metric}: from 1 to 65535" unless (1..65_535).cover?(metric)
       synchronize do
-        l = find_link(ref)
+        l = refuse_stale(find_link(ref))
         next l if l.metric == metric
         was = l.metric
         l.metric = metric
@@ -179,7 +187,7 @@ module OSPFv2
     # Takes the link down and up +count+ times, +interval+ seconds apart,
     # in the background. Returns immediately.
     def flap(ref, count: 3, interval: 5)
-      l = find_link(ref)
+      l = synchronize { refuse_stale(find_link(ref)) }
       @flaps[l.id]&.kill
       event :info, "flapping #{l.name} #{count}x every #{interval}s"
       @flaps[l.id] = Thread.new do
@@ -213,6 +221,9 @@ module OSPFv2
     # them back from the topology.
     def flush_all
       synchronize do
+        if @behaviour && !@behaviour[:thread]
+          raise ArgumentError, "behaviour #{@behaviour[:name]} holds LSAs as it changed them; stop it first"
+        end
         @held.clear
         lsas = @ls_db.all_proxied
         lsas.each { |l| @flushed_seq[l.key] = l.sequence_number.to_I }
@@ -376,6 +387,7 @@ module OSPFv2
     def faults
       synchronize do
         { catalog: Fault.catalog.map { _1.except(:build) }, topologies: Fault.ti_lfa_topologies.map { _1.except(:topology) },
+          behaviours: Fault.behaviours, behaviour: @behaviour&.slice(:name, :params, :at),
           sent: @faults.map { |_, l| fault_row(nil, l) } }
       end
     end
@@ -384,6 +396,180 @@ module OSPFv2
       { case: name, type: l.type, id: Core::Addr.to_s(l.ls_id), advr: Core::Addr.to_s(l.advr),
         seq: format('0x%08x', l.seq & 0xffff_ffff), hex: l.bytes.unpack1('H*') }.compact
     end
+
+    # ---- behaviours (OSPFv2::Fault::BEHAVIOURS, docs/design/ti-lfa.md step 4c)
+
+    # The behaviour running, { name:, params:, at: }, or nil.
+    def behaviour = synchronize { @behaviour&.slice(:name, :params, :at) }
+
+    # Runs behaviour +name+ of the catalog with +params+, its defaults
+    # filling the rest. One at a time: another is refused until
+    # behave_stop. flap ends on its own; stale_lsa and srgb_change hold
+    # until behave_stop, which undoes what they did. Answers the entry, the
+    # parameters it runs with, and what it changed. The simulator's timers
+    # are threads (REVIEW.md item 3); flap's script is one more.
+    def behave(name, **params)
+      e = Fault.behaviour(name)
+      synchronize do
+        raise ArgumentError, "behaviour #{@behaviour[:name]} runs; stop it first" if @behaviour
+
+        params = params.transform_keys(&:to_sym)
+        unknown = params.keys - e[:params].keys
+        raise ArgumentError, "#{e[:name]} takes #{e[:params].keys.join(', ')}, not #{unknown.join(', ')}" unless unknown.empty?
+
+        p = e[:params].merge(params.compact)
+        e[:required].each { |k| raise ArgumentError, "#{e[:name]} needs #{k}" if p[k].nil? }
+        @behaviour = { name: e[:name], params: p, at: Time.now.utc.iso8601(3) }
+        begin
+          done = send(:"behave_#{e[:name]}", p)
+        rescue StandardError
+          @behaviour = nil
+          raise
+        end
+        event :behaviour, "behaviour #{e[:name]} started (#{p.compact.map { |k, v| "#{k} #{v}" }.join(', ')})",
+              { name: e[:name], params: p }.merge(done)
+        { behaviour: e[:name], description: e[:description], expect: e[:expect], rfc: e[:rfc], params: p }.merge(done)
+      end
+    end
+
+    # Ends the behaviour running and undoes what it did: hellos sent again,
+    # a stale router's links and LSAs sent again, a moved SRGB put back.
+    def behave_stop
+      synchronize do
+        next { stopped: nil } unless (b = @behaviour)
+
+        @behaviour = nil
+        b[:thread]&.kill
+        b[:undo]&.call
+        event :behaviour, "behaviour #{b[:name]} stopped", name: b[:name]
+        { stopped: b[:name] }
+      end
+    end
+
+    private
+
+    # The simulator's hellos stopped, so the router's InactivityTimer
+    # fires after its RouterDeadInterval (RFC 2328 10.2, 10.3), then sent
+    # again, count times. Stopped, the simulator sends nothing; started,
+    # its first hello lists no neighbor, so an adjacency the router still
+    # holds goes as well (1-WayReceived).
+    def behave_flap(p)
+      h = @neighbor.hello # the intervals it sends, defaults filled
+      p[:count] = Integer(p[:count])
+      p[:down] = Float(p[:down] || (h.router_dead_interval + h.hello_interval))
+      p[:up] = Float(p[:up] || h.router_dead_interval)
+      count, down, up = p.values_at(:count, :down, :up)
+      raise ArgumentError, 'flap needs a count of 1 or more, and down and up over 0' unless count.positive? && down.positive? && up.positive?
+      raise ArgumentError, 'the neighbor is stopped; start it first' unless @neighbor.running?
+
+      b = @behaviour
+      b[:undo] = -> { @neighbor.start unless @neighbor.running? }
+      b[:thread] = Thread.new do
+        Thread.current.name = 'behave-flap'
+        count.times do |i|
+          synchronize do
+            @neighbor.stop
+            event :behaviour, "flap #{i + 1} of #{count}: hellos stopped for #{down} s", name: :flap, flap: i + 1, hellos: false
+          end
+          sleep down
+          synchronize do
+            @neighbor.start
+            event :behaviour, "flap #{i + 1} of #{count}: hellos sent again", name: :flap, flap: i + 1, hellos: true
+          end
+          sleep up unless i == count - 1
+        end
+        synchronize do
+          if @behaviour.equal?(b)
+            @behaviour = nil
+            event :behaviour, 'behaviour flap ended', name: :flap
+          end
+        end
+      end
+      { ends_in: ((count * down) + ((count - 1) * up)).round(3) }
+    end
+
+    # The far end of each of +router+'s up links drops it from its
+    # router-LSA, while +router+'s own LSAs are left as they were: never
+    # sent again, never refreshed, and let go when the router under test
+    # flushes them at MaxAge (RFC 2328 14). Its links then have no link
+    # back, so SPF crosses none (RFC 2328 16.1, step (2)(b)).
+    def behave_stale_lsa(p)
+      r = topology_router(p[:router])
+      rid = Core::Addr.to_i(rid_s(r.id))
+      links = @links.select { |l| l.up? && [l.spec.from, l.spec.to].include?(r.name) }
+      far = links.filter_map do |l|
+        ll = l.lsdb_link
+        key, nbr = ll.router_id.to_i == rid ? [ll.remote_lsa, ll.router_id] : [ll.local_lsa, ll.neighbor_id]
+        lsa = key && @ls_db.lookup(key.dup)
+        next unless lsa
+
+        lsa.delete(1, nbr.to_ip)
+        lsa
+      end.uniq
+      mine = @ls_db.all.select { _1.advertising_router.to_i == rid }
+      @ls_db.stale << rid
+      reoriginate(far, "#{r.name} stale: #{links.map(&:name).join(', ')} down at the far ends")
+      @behaviour[:undo] = lambda do
+        @ls_db.stale.delete(rid)
+        mine.each { |l| @ls_db << l unless @ls_db.lookup(l.key.dup) }
+        links.each { |l| relink(l) }
+        reoriginate(far + mine, "#{r.name} not stale: #{links.map(&:name).join(', ')} up")
+      end
+      { router_id: rid_s(r.id), links: links.map(&:name), lsas: mine.size }
+    end
+
+    # +router+'s Router Information LSA with its SRGB moved so it starts at
+    # +start+, its size kept (RFC 8665 section 3.2). Its Node-SID keeps its
+    # index, so every label of it moves with the block.
+    def behave_srgb_change(p)
+      sr = @topology.segment_routing or raise ArgumentError, 'srgb_change needs a topology with segment_routing'
+      r = topology_router(p[:router], sim: true)
+      rid = rid_s(r.id)
+      ri = @ls_db.lookup(:area, '4.0.0.0', rid) or raise ArgumentError, "#{r.name} has no Router Information LSA"
+      from = r.srgb || sr[:srgb]
+      start = p[:start].nil? ? from[0] + Fault::SRGB_MOVE : Integer(p[:start])
+      to = [start, from[1]]
+      raise ArgumentError, "start #{start}: the SRGB must fit from 16 to 1048575" unless start >= 16 && start + from[1] <= 1 << 20
+
+      lo, n = sr[:srlb]
+      raise ArgumentError, "start #{start}: the SRGB would overlap the SRLB" if start < lo + n && lo < start + to[1]
+
+      p[:start] = start
+      put_ri(ri, to, sr, "#{r.name}'s SRGB moved to #{start}")
+      @behaviour[:undo] = lambda do
+        now = @ls_db.lookup(:area, '4.0.0.0', rid)
+        put_ri(now, from, sr, "#{r.name}'s SRGB back at #{from[0]}") if now
+      end
+      { router_id: rid, srgb: { from: { start: from[0], size: from[1] }, to: { start: to[0], size: to[1] } } }
+    end
+
+    # A new instance of Router Information LSA +ri+ with +srgb+, above its
+    # sequence number.
+    def put_ri(ri, srgb, sr, why)
+      body = Core::RouterInformation.build(algorithms: [0], srgb: [srgb], srlb: [sr[:srlb]])
+      lsa = sr_lsa(ri.advertising_router.to_i, 4, 0, body)
+      @ls_db << lsa
+      reoriginate(lsa, why, floors: { lsa.key => ri.sequence_number.to_I })
+    end
+
+    # A router of the topology by name or router ID; the simulator's own
+    # only when +sim+.
+    def topology_router(ref, sim: false)
+      r = @topology.router(ref) or raise ArgumentError, "no router #{ref.inspect}"
+      raise ArgumentError, "#{r.name}: the simulator's own router; stop the neighbor instead" if r.name == Topology::SIM && !sim
+
+      r
+    end
+
+    # +l+, unless one end of it is stale.
+    def refuse_stale(l)
+      ends = [l.lsdb_link.router_id, l.lsdb_link.neighbor_id].select { @ls_db.stale?(_1) }
+      raise ArgumentError, "link #{l.name}: #{ends.map(&:to_ip).join(', ')} is stale (behaviour stale_lsa); stop it first" unless ends.empty?
+
+      l
+    end
+
+    public
 
     # ---- one LSA, and the topology's routes (docs/design/sim-lsa-actions.md)
 
@@ -619,7 +805,7 @@ module OSPFv2
     # what it holds then, however many changes joined it. +floors+: key =>
     # a sequence number the new instance must pass (a flushed copy's).
     def reoriginate(lsas, why, floors: {})
-      lsas = Array(lsas).compact.uniq.reject { @flushed_lsas.key?(_1.key) }
+      lsas = Array(lsas).compact.uniq.reject { @flushed_lsas.key?(_1.key) || @ls_db.stale?(_1.advertising_router) }
       return [] if lsas.empty?
       now = mono
       ready, held = lsas.partition { |l| !@held.key?(l.key) && wait_for(l.key, now) <= 0 }
@@ -693,6 +879,7 @@ module OSPFv2
       lsas = due.filter_map do |key, h|
         l = @ls_db.lookup(key.dup)
         next if l.nil? || @flushed_lsas.key?(key) # flushed again while it waited
+        next if @ls_db.stale?(l.advertising_router) # stale since
         l.force_refresh(h[:floor])
       end
       return if lsas.empty?
@@ -716,6 +903,9 @@ module OSPFv2
       l = @ls_db.lookup(key.dup) or raise NotFound, 'no such LSA'
       unless @ls_db.proxied?(l.advertising_router)
         raise PermissionError, "#{describe(l)} is not originated by the simulator (RFC 2328 14.1)"
+      end
+      if @ls_db.stale?(l.advertising_router)
+        raise ArgumentError, "#{describe(l)}: its router is stale (behaviour stale_lsa); stop it first"
       end
       l
     end
