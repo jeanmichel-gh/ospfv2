@@ -210,6 +210,11 @@ jobs:
       - run: |
           sudo -E env "PATH=$PATH" bundle exec ruby -Ilib -Itest test/integration/netlink_test.rb | tee "$RUNNER_TEMP/netlink.out"
           grep -q ' 0 failures, 0 errors, 0 pendings, 0 omissions' "$RUNNER_TEMP/netlink.out"
+      # TI-LFA's backup taken by the kernel on carrier loss, and ospfd
+      # hearing the loss at once (docs/design/ti-lfa.md, steps 2b and 2c).
+      - run: |
+          sudo -E env "PATH=$PATH" bundle exec ruby -Ilib -Itest test/integration/kernel_backup_test.rb | tee "$RUNNER_TEMP/kernel_backup.out"
+          grep -q ' 0 failures, 0 errors, 0 pendings, 0 omissions' "$RUNNER_TEMP/kernel_backup.out"
       - run: bash -c "$(curl -sL https://get.containerlab.dev)"
       - run: test/lab/pull.sh quay.io/frrouting/frr:10.2.1
       - run: test/lab/sr_test.sh

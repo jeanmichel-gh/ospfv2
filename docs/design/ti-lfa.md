@@ -2,7 +2,7 @@
 
 Status: approved by the owner, merged in #85 (2026-12-04). The open
 questions at the end keep their recommended answers until the owner
-changes them. Step 1 is built (#87), 2a (#89) and 2b, below.
+changes them. Step 1 is built (#87), 2a (#89), 2b (#91) and 2c, below.
 
 This is step 6 of `docs/design/sr-ospf.md`, left there for "a spec of
 its own", and step 10 of `docs/design/flex-algo.md`, TI-LFA per
@@ -833,6 +833,38 @@ One topic each, in ospfv2 unless said, in this order:
      veth's far end down, the neighbor gone before the dead interval).
      Nexthop objects and a batched label swap are not built here; they
      wait for step 9 (question 7).
+
+     As built:
+     - `System#links` gives each link `running`, `IFF_RUNNING`, beside
+       `up`, `IFF_UP`. The daemon runs OSPF on a link that has both. A
+       link without carrier is removed as a link without `IFF_UP` is:
+       `Interface#down`, RFC 2328 section 9.2's InterfaceDown, kills its
+       neighbors (9.3) and SPF runs. It waits in `show.interfaces` as
+       pending, "no carrier", and comes back with carrier.
+     - `Daemon::LinkWatch` (`daemon/link_watch.rb`) is one thread on a
+       netlink socket in `RTNLGRP_LINK`. A read with an `RTM_NEWLINK` or
+       `RTM_DELLINK`, or `ENOBUFS`, posts the link check to the loop; the
+       message is not decoded, `System#links` is read again. The 5 s
+       poll stays. `System#watch_links` starts it, so tests pass
+       `FakeSystem`, whose `carrier` stands for the kernel's message. When
+       the socket cannot open, ospfd logs it once and polls.
+     - This holds for every interface, with TI-LFA or not.
+     - A route goes within 200 ms of the message on the fake clock, SPF's
+       back-off. Within MinLSInterval of the last router-LSA (RFC 2328
+       section 12.4), the new one waits, and so does the route; that is
+       as before.
+     - Tests:
+       - `test/unit/daemon/carrier_test.rb`: the neighbor and route gone
+         within 200 ms; the poll alone; carrier back; the watch let go on
+         stop; `LinkWatch.link_changed?`. Sabotaged: carrier ignored, or
+         no watch, each fails.
+       - `test/unit/daemon/ti_lfa_test.rb`: eth1 loses carrier, and the
+         route and the label route move to eth2 within a second.
+       - `test/integration/kernel_backup_test.rb`, as root: a veth's far
+         end down keeps `IFF_UP` and clears `IFF_RUNNING`, and the watch
+         hears it within a second. Sabotaged: `running` read from
+         `IFF_UP`, or the socket in no group, each fails. CI's `sr` job
+         now runs this file.
 3. **Node protection**, with link fallback and the broadcast rule.
 4. **The catalog and the simulator**: `Fault::TI_LFA_TOPOLOGIES`, the
    topology files, the simulator's two Adj-SIDs, `/api/behave` and its

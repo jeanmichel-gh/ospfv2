@@ -99,4 +99,36 @@ class TestKernelBackup < Test::Unit::TestCase
     sh("ip -n #{@ns[:b]} link set pri up")
     assert_match(/dev pri/, until_via(/dev pri/), 'and the route again when carrier is back')
   end
+
+  # Step 2c: what ospfd learns of it. System#links reads IFF_RUNNING, which
+  # a veth loses when its far end goes down while IFF_UP stays; and
+  # LinkWatch hears the kernel's RTM_NEWLINK at once.
+  WATCH = <<~'RUBY'
+    require 'ospfv2/daemon/system'
+    sys = OSPFv2::Daemon::System.new
+    q = Queue.new
+    w = sys.watch_links { q << true }
+    l = sys.links['pri']
+    puts "before #{l.up} #{l.running}"
+    $stdout.flush
+    t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    Timeout.timeout(2) { q.pop }
+    ms = ((Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0) * 1000).round
+    l = sys.links['pri']
+    puts "after #{l.up} #{l.running} #{ms}"
+    w.stop
+  RUBY
+
+  def test_ospfd_sees_carrier_loss_at_once
+    Open3.popen3('ip', 'netns', 'exec', @ns[:a], RbConfig.ruby, "-I#{ROOT}/lib", '-rtimeout', '-e', WATCH) do |_i, o, e, t|
+      first = o.gets&.strip
+      assert_equal 'before true true', first, -> { e.read }
+      sh("ip -n #{@ns[:b]} link set pri down")
+      line = o.gets&.strip
+      assert t.value.success?, -> { e.read }
+      up, running, ms = line.split.drop(1)
+      assert_equal %w[true false], [up, running], 'IFF_UP stays, IFF_RUNNING goes'
+      assert_operator ms.to_i, :<, 1000, 'the watch heard it'
+    end
+  end
 end

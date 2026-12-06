@@ -98,12 +98,15 @@ module OSPFv2
       result = commit(save: false, comment: 'startup')
       log(:error, "startup configuration not applied: #{result[:errors].join('; ')}") unless result[:ok]
       @loop.call { @recheck = @loop.every(RECHECK, :link_recheck) { recheck_links } }
+      watch_links
       self
     end
 
     def stop
       @loop.call do
         @recheck&.cancel
+        @link_watch&.stop
+        @link_watch = nil
         @instance&.stop # its routes leave the kernel with it
         stop_fib
       end
@@ -551,7 +554,11 @@ module OSPFv2
       @applied.keys.each do |name|
         want = @desired[name]
         link = links[name]
-        next if want && link&.up && link.address && same_except_live?(@applied[name], want, link)
+        next if want && link&.up && link.running && link.address && same_except_live?(@applied[name], want, link)
+        # A lost carrier: RFC 2328 section 9.2's InterfaceDown, "lower-level
+        # protocols indicate that this interface is no longer functional".
+        # Its neighbors are killed (9.3) and SPF runs, without waiting for
+        # BFD or the dead interval. The pending entry below says why.
         remove(name)
       end
       @desired.each do |name, want|
@@ -562,6 +569,7 @@ module OSPFv2
         link = links[name]
         why = if link.nil? then 'no such interface on this host'
               elsif !link.up then 'interface is down'
+              elsif !link.running then 'no carrier'
               elsif link.address.nil? then 'no IPv4 address'
               elsif link.address.start_with?('127.') && !want[:passive] then 'only a 127/8 address'
               end
@@ -629,6 +637,16 @@ module OSPFv2
       return unless @instance && @desired
       sync_interfaces
       export_routes
+    end
+
+    # The kernel says when a link changes, so a lost carrier is seen at
+    # once; the RECHECK poll stays for what the watch does not cover, and
+    # for a host where it cannot open.
+    def watch_links
+      return unless @system.respond_to?(:watch_links)
+      @link_watch = @system.watch_links { @loop.post { recheck_links } }
+    rescue StandardError => e
+      log(:warn, "link changes not watched, read every #{RECHECK} s: #{e.message}")
     end
 
     def clean_comment(comment)
