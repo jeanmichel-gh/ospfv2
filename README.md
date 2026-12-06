@@ -451,6 +451,45 @@ The host loads `mpls_router` and `mpls_iptunnel` and sizes the label table. With
 ospfd says why, once, keeps sending its SIDs and installs IP routes only. `show.fib`
 gives the label routes against the kernel, as it does routes, and `labels_on`.
 
+### TI-LFA
+
+TI-LFA (RFC 9855) works out, before a link fails, the repair each route through it
+would take: the post-convergence path, as SR labels. It needs `source-packet-routing`.
+The statements are Junos's:
+
+```
+set protocols ospf backup-spf-options use-post-convergence-lfa
+set protocols ospf backup-spf-options use-source-packet-routing
+set protocols ospf backup-spf-options maximum-labels 30
+set protocols ospf area 0 interface eth1 post-convergence-lfa
+```
+
+| Statement | What |
+| --- | --- |
+| `post-convergence-lfa` on an interface | link protection for the routes through it |
+| `backup-spf-options use-post-convergence-lfa` | required with it, as on Junos |
+| `backup-spf-options use-source-packet-routing` | required with it: the repairs are SR labels |
+| `backup-spf-options maximum-labels` | the most labels a backup pushes, 2 to 30, default 30 |
+
+A commit with `post-convergence-lfa` and without the other two, or without
+`source-packet-routing`, is refused by name. `maximum-labels` is ospfd's range: Junos's
+is 2 to 5, default 3, which would refuse RFC 9855 Figure 1's four labels; 30 is the
+most the kernel pushes. On a broadcast interface the failure is our link to the network,
+so the repair avoids the whole segment (RFC 5286 section 3.3).
+
+After each SPF run and label table, each intra-area route whose next hops all leave on a
+protected interface gets a backup: a next hop and the labels, top first, as RFC 9855
+section 7.1 has them. A route with another next hop is ECMP. Inter-area and external
+routes, and routes through a virtual link, are unprotected for now. The backups are
+computed and shown, **not installed yet**: that is step 2b of `docs/design/ti-lfa.md`.
+
+`show.routes` gives a covered route `backup` (`address`, `interface`, `labels`, `case`,
+`protects`, `path`, `p`, `q`), or `{ "ecmp": true }`, or `unprotected` with the reason;
+`show.labels` the same on a Prefix-SID's label route. `show.ti_lfa` gives per area the
+trees, the time, and each protected interface's counts. In ospf-cli: `show ospf backup
+coverage` and `show ospf backup spf`, or `show ip ospf fast-reroute prefix-summary` and
+`show ip ospf rib`.
+
 ### Opaque LSAs
 
 `opaque` turns on opaque LSAs (RFC 5250). It is ospfd's own statement, as FRR's
@@ -495,6 +534,8 @@ Junos forms print Junos style, IOS forms print IOS style.
 | `show ospf statistics` (packets) | `show ip ospf traffic` |
 | `show ospf timers` | `show ip ospf timers` |
 | `show ospf topology area AREA\|external` (the LSDB as nodes) | `show ip ospf topology area AREA\|external` |
+| `show ospf backup coverage` (TI-LFA per interface) | `show ip ospf fast-reroute prefix-summary` |
+| `show ospf backup spf` (each route's backup) | `show ip ospf rib` |
 | `clear ospf neighbor [ROUTER-ID]` | `clear ip ospf process` |
 | `monitor ospf events [KIND]` (live, Ctrl-C stops) | `monitor ip ospf events` |
 | `show configuration` | |
@@ -515,7 +556,7 @@ request and one reply per line.
 
 `api.info` returns ospfd's version, the API version, the methods and the event kinds.
 The methods: `show.overview`, `show.neighbors`, `show.interfaces`, `show.database`,
-`show.routes`, `show.fib`, `show.labels`, `show.segment_routing`, `show.spf`, `show.topology`,
+`show.routes`, `show.fib`, `show.labels`, `show.segment_routing`, `show.ti_lfa`, `show.spf`, `show.topology`,
 `show.log`, `show.statistics`, `show.timers`, `show.configuration`, `config.load`, `config.replace`, `config.compare`, `config.changed`,
 `config.commit`, `config.discard`, `config.rollback`, `config.history`,
 `clear.neighbors`, `events.subscribe` and `events.unsubscribe`. `config.load` adds set
@@ -561,6 +602,7 @@ time, a level, a kind, a message and, for most kinds, structured `data`:
 | `topology` | After each SPF run, once per area and once for the AS; after a change to our own summaries and externals, which run no SPF | `area` or `scope` (`as`), `run` |
 | `lsa` | One of our LSAs is flushed, or an LSA reaches MaxAge | `change`, `lsa_type`, `ls_id`, `advr`, `seq` |
 | `sr_finding` | An SR finding first appears (`core/validation.rb`) | `finding`, `rfc`, `action` (`ignored` or `no_label`), `area`, `router_id`, `lsa` |
+| `ti_lfa` | What a TI-LFA interface protects changes, or TI-LFA turns on or off | `enabled`, `protecting` (per interface: `area`, `interface`, `neighbor` or `network`, `mode`, `protected`, `ecmp`, `fallback`, `unprotected`) |
 | `router` | The router starts or stops | `state`, `router_id` |
 | `virtual_link` | A virtual link comes up or goes down | `to`, `neighbor_id`, `cost` |
 | `bfd` | A BFD session is wanted, let go or changes state; bfdd4r answers or is lost | `peer`, `from`, `to` (`wanted`, `released`, or a BFD state), `diag`; or `bfdd4r` (`connected`, `lost`); or `peer`, `error` |

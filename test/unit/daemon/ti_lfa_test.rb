@@ -1,0 +1,149 @@
+# frozen_string_literal: true
+
+require 'test/unit'
+require 'tmpdir'
+require 'ospfv2/daemon'
+require 'ospfv2/daemon/api'
+require 'ospfv2/command_line/shell'
+
+# TI-LFA in ospfd, step 2a of docs/design/ti-lfa.md: the statements, the
+# backups in show.routes and show.labels, show.ti_lfa and the ti_lfa
+# event. On the fake clock over Hub; nothing is installed.
+#
+#   ospfd 1.1.1.1 --eth1 [LAN 10.0.0.0/24]-- 2.2.2.2
+#        |  eth2 10.0.13.0/30                  | 10.0.23.0/30
+#        +---------------- 3.3.3.3 ------------+
+#
+# Every link at 10. TI-LFA on eth1, the LAN: 2.2.2.2's loopback is
+# repaired through 3.3.3.3, the neighbor case, with 2.2.2.2's index in
+# 3.3.3.3's SRGB.
+class TestDaemonTiLfa < Test::Unit::TestCase
+  include OSPFv2
+
+  BASE = ['set routing-options router-id 1.1.1.1',
+          'set protocols ospf area 0 interface eth1 metric 10',
+          'set protocols ospf area 0 interface eth2 interface-type p2p',
+          'set protocols ospf area 0 interface eth2 metric 10',
+          'set protocols ospf area 0 interface lo passive',
+          'set protocols ospf source-packet-routing node-segment ipv4-index 1'].freeze
+  TI_LFA = ['set protocols ospf backup-spf-options use-post-convergence-lfa',
+            'set protocols ospf backup-spf-options use-source-packet-routing',
+            'set protocols ospf area 0 interface eth1 post-convergence-lfa'].freeze
+
+  def setup
+    @dir = Dir.mktmpdir('ospfd-ti-lfa')
+    @path = File.join(@dir, 'ospfd.conf')
+    @loop = EventLoop.new(clock: Clock::Fake.new, on_error: ->(e) { raise e })
+    lan = Transport::Hub.new
+    p13 = Transport::Hub.new
+    p23 = Transport::Hub.new
+    @system = Daemon::FakeSystem.new
+    @system.set('eth1', '10.0.0.1/24')
+    @system.set('eth2', '10.0.13.1/30')
+    @system.set('lo', '1.1.1.1/32')
+    @hubs = { 'eth1' => lan, 'eth2' => p13 }
+    @b = peer('2.2.2.2', 1, ['e0', '10.0.0.2/24', lan, {}], ['e1', '10.0.23.1/30', p23, { type: :p2p }])
+    @c = peer('3.3.3.3', 2, ['e0', '10.0.13.2/30', p13, { type: :p2p }], ['e1', '10.0.23.2/30', p23, { type: :p2p }])
+  end
+
+  def teardown
+    FileUtils.remove_entry(@dir)
+  end
+
+  def peer(rid, i, *links)
+    r = Core::Instance.new(router_id: rid, loop: @loop)
+    links.each do |name, addr, hub, opts|
+      r.add_interface(name: name, address: addr, transport: Transport::Loopback.new(hub, addr.split('/').first),
+                      cost: 10, **opts)
+    end
+    r.add_interface(name: 'lo', address: "#{rid}/32", passive: true)
+    r.opaque = true
+    r.segment_routing = { srgb: [16_000 + (1000 * i), 8_000], srlb: [15_000, 1_000], index: i + 1 }
+    r.start
+    r
+  end
+
+  def daemon(lines)
+    File.write(@path, lines.join("\n"))
+    @d = Daemon.new(config_path: @path, loop: @loop, system: @system,
+                    transport: ->(name, ip) { Transport::Loopback.new(@hubs.fetch(name), ip) }, logger: ->(*) {})
+    @d.start
+    ok = @loop.run_until(180) do
+      r = @d.instance
+      r && r.neighbors.count(&:full?) == 2 && r.sr_labels&.nodes&.size == 3 &&
+        r.routes.key?([Core::Addr.to_i('2.2.2.2'), 32]) && @b.neighbors.count(&:full?) == 2
+    end
+    assert ok, @d.views.neighbors.inspect
+    @loop.advance(30)
+  end
+
+  def route(prefix) = @d.views.routes[:routes].find { _1[:prefix] == prefix }
+
+  def test_backups_in_the_views
+    daemon(BASE + TI_LFA)
+    r = route('2.2.2.2/32')
+    assert_equal({ address: '10.0.13.2', interface: 'eth2', labels: [18_002], case: 'neighbor', protects: 'link',
+                   path: ['1.1.1.1', '3.3.3.3', '2.2.2.2'], p: '3.3.3.3', q: '3.3.3.3' }, r[:backup])
+    refute route('3.3.3.3/32').key?(:backup), 'not through eth1'
+    refute route('10.0.0.0/24').key?(:backup), 'our own network on eth1'
+
+    label = @d.views.labels.find { _1[:fec] == '2.2.2.2/32' }
+    assert_equal r[:backup], label[:backup], "the Prefix-SID's label route"
+
+    t = @d.views.ti_lfa
+    assert_equal [true, false, 30, ['eth1']], t.values_at(:enabled, :kernel, :maximum_labels, :interfaces)
+    row = t[:areas]['0.0.0.0'][:protecting].first
+    assert_equal({ interface: 'eth1', neighbor: '2.2.2.2:10.0.0.2', mode: 'link', protected: 1, ecmp: 1, fallback: 0,
+                   unprotected: {}, algorithm: 0 }, row, 'the network by its show.topology id; 10.0.23.0/30 at 20 both ways')
+    assert_operator t[:areas]['0.0.0.0'][:trees], :>, 0
+
+    # One event each time the summary changed while the area converged;
+    # none while it stays.
+    ev = -> { @loop.call { @d.instance.events.select { _1.kind == :ti_lfa } } }
+    last = ev.().last
+    assert_equal 'TI-LFA: eth1 network 10.0.0.2: 1 protected, 1 ecmp (RFC 9855)', last.message
+    assert_equal [true, 1, 1], [last.data[:enabled], last.data[:protecting].first[:protected], last.data[:protecting].first[:ecmp]]
+    n = ev.().size
+    @loop.advance(60)
+    assert_equal n, ev.().size
+  end
+
+  def test_off_by_commit
+    daemon(BASE + TI_LFA)
+    assert @d.views.ti_lfa[:enabled]
+    assert_empty @d.configure(['delete protocols ospf area 0 interface eth1 post-convergence-lfa'])
+    assert @d.commit[:ok]
+    assert_equal({ enabled: false }, @d.views.ti_lfa)
+    refute route('2.2.2.2/32').key?(:backup)
+  end
+
+  def test_a_commit_without_backup_spf_options_is_refused
+    daemon(BASE)
+    assert_empty @d.configure(['set protocols ospf area 0 interface eth1 post-convergence-lfa'])
+    r = @d.commit
+    refute r[:ok]
+    assert_include r[:errors].join("\n"), 'needs backup-spf-options use-post-convergence-lfa'
+    assert_equal({ enabled: false }, @d.views.ti_lfa)
+  end
+
+  def test_api_info_lists_it
+    assert_include Daemon::Api::METHODS.keys, 'show.ti_lfa'
+    assert_include Daemon::Events::KINDS, 'ti_lfa'
+  end
+
+  # ospf-cli: Junos's and IOS XE's names, ospfd's own tables.
+  def test_ospf_cli_forms
+    daemon(BASE + TI_LFA)
+    sh = CommandLine::Shell.new(CommandLine::LocalClient.new(Daemon::Api.new(@d, path: '/unused')))
+    cov = sh.execute('show ospf backup coverage')
+    assert_match(/at most 30 labels; backups computed, not installed/, cov)
+    assert_match(/^eth1\s+2\.2\.2\.2:10\.0\.0\.2\s+link\s+1\s+1\s+-$/, cov)
+    assert_equal cov, sh.execute('show ip ospf fast-reroute prefix-summary')
+    spf = sh.execute('show ospf backup spf')
+    assert_match(%r{^2\.2\.2\.2/32\s+10\.0\.13\.2\s+eth2\s+18002\s+neighbor, P 3\.3\.3\.3, Q 3\.3\.3\.3$}, spf)
+    assert_match(%r{^  path 1\.1\.1\.1 3\.3\.3\.3 2\.2\.2\.2$}, spf)
+    assert_match(%r{^10\.0\.23\.0/30\s+another primary next hop \(ECMP\)$}, spf)
+    assert_equal spf, sh.execute('show ip ospf rib')
+    assert_equal 'TI-LFA is off', CommandLine::Format.render(:ti_lfa, :junos, { 'enabled' => false })
+  end
+end

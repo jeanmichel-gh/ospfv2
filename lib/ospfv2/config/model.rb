@@ -35,7 +35,7 @@ module OSPFv2
         197 => 'openfabric (FRR)', 198 => 'srte (FRR)'
       }.freeze
 
-      attr_reader :router_id, :interfaces, :warnings, :kernel, :export, :areas, :virtual_links, :opaque, :sr
+      attr_reader :router_id, :interfaces, :warnings, :kernel, :export, :areas, :virtual_links, :opaque, :sr, :ti_lfa
 
       SRGB = [16_000, 8_000].freeze # FRR's and isisd's default
       SRLB = [15_000, 1_000].freeze
@@ -70,6 +70,7 @@ module OSPFv2
           @errors << "interface #{@link_attributes.keys.join(', ')}: admin-group, delay-metric, te-metric and srlg " \
                      'are sent in extended link LSAs, and need source-packet-routing'
         end
+        @ti_lfa = ti_lfa_options(data, areas)
         @warnings << 'no OSPF interfaces configured' if @interfaces.empty? && @errors.empty?
         raise Error, @errors.join("\n") unless @errors.empty?
         freeze
@@ -211,6 +212,31 @@ module OSPFv2
         no_adj = areas.flat_map { |_, a| (a['interface'] || {}).select { |_, i| i['no-adjacency-sid'] }.keys }
         { srgb: srgb, srlb: srlb, index: index, no_adj_sid: no_adj, explicit_null: c['explicit-null'] == true,
           link_attributes: @link_attributes.freeze }.freeze
+      end
+
+      MAXIMUM_LABELS = 30 # the most labels Linux pushes; a push of 31 is refused
+
+      # TI-LFA (docs/design/ti-lfa.md, "Configuration"): { interfaces: {
+      # name => :link }, maximum_labels: }, or nil when no interface has
+      # post-convergence-lfa. As Junos, it needs backup-spf-options
+      # use-post-convergence-lfa and use-source-packet-routing; and
+      # source-packet-routing, since the backups are SR labels.
+      def ti_lfa_options(data, areas)
+        names = areas.flat_map { |_, a| (a['interface'] || {}).select { |_, i| i.key?('post-convergence-lfa') }.keys }
+        return nil if names.empty?
+        opts = data.dig('protocols', 'ospf', 'backup-spf-options') || {}
+        where = "interface #{names.join(', ')}: post-convergence-lfa"
+        @errors << "#{where} needs backup-spf-options use-post-convergence-lfa" unless opts['use-post-convergence-lfa']
+        @errors << "#{where} needs backup-spf-options use-source-packet-routing" unless opts['use-source-packet-routing']
+        @errors << "#{where} needs source-packet-routing: TI-LFA's backups are SR labels" unless @sr
+        names = names.select do |n|
+          next false unless @interfaces[n] # disabled, warned already
+          next true unless @interfaces[n][:passive]
+          @warnings << "interface #{n}: passive, so post-convergence-lfa has no neighbor to protect"
+          false
+        end
+        { interfaces: names.to_h { [_1, :link] }.freeze,
+          maximum_labels: opts['maximum-labels'] || MAXIMUM_LABELS }.freeze
       end
 
       LINK_ATTRIBUTES = %w[admin-group delay-metric te-metric srlg].freeze

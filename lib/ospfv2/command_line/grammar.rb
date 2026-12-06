@@ -31,7 +31,7 @@ module OSPFv2
       }.freeze
 
       # Kinds of events ospfd streams (Daemon::Events::KINDS).
-      EVENT_KINDS = %w[neighbor interface dr drop spf spf_skipped routes topology lsa router virtual_link commit log].freeze
+      EVENT_KINDS = %w[neighbor interface dr drop spf spf_skipped routes topology lsa router virtual_link commit log ti_lfa].freeze
 
       ROUTER_ID = { name: '<router-id>', match: /\A\d{1,3}(\.\d{1,3}){3}\z/ }.freeze
       NUMBER = { name: '<number>', match: /\A\d+\z/ }.freeze
@@ -152,6 +152,12 @@ module OSPFv2
             cmd 'events', 'Recent protocol events', action: { view: :log, style: :junos }
             cmd 'statistics', 'Packet counters per interface', action: { view: :statistics, style: :junos }
             cmd 'segment-routing', 'SR-MPLS: our blocks and Adj-SIDs, each SR router', action: { view: :segment_routing, style: :junos }
+            # Junos's names (show ospf backup coverage, show ospf backup
+            # spf); the tables are ospfd's own.
+            cmd 'backup', 'TI-LFA backups (RFC 9855)' do
+              cmd 'coverage', 'What each protected interface covers', action: { view: :ti_lfa, style: :junos }
+              cmd 'spf', 'Each route\'s backup: next hop, labels, repair', action: { view: :backups, style: :junos }
+            end
             cmd 'timers', 'Every timer: what it belongs to, when it fires', action: { view: :timers, style: :junos }
             cmd 'topology', 'The LSDB as nodes, links and prefixes, as SPF reached them' do
               cmd 'area', 'One area' do
@@ -181,6 +187,12 @@ module OSPFv2
               cmd 'statistics', 'SPF runs', action: { view: :spf, style: :ios }
               cmd 'traffic', 'Packet counters per interface', action: { view: :statistics, style: :ios }
               cmd 'segment-routing', 'SR-MPLS: our blocks and Adj-SIDs, each SR router', action: { view: :segment_routing, style: :ios }
+              # IOS XE's names for LFA (show ip ospf fast-reroute
+              # prefix-summary, show ip ospf rib); the tables are ospfd's own.
+              cmd 'fast-reroute', 'TI-LFA backups (RFC 9855)' do
+                cmd 'prefix-summary', 'What each protected interface covers', action: { view: :ti_lfa, style: :ios }
+              end
+              cmd 'rib', 'Routes with their TI-LFA backups', action: { view: :backups, style: :ios }
               cmd 'timers', 'Every timer: what it belongs to, when it fires', action: { view: :timers, style: :ios }
               cmd 'topology', 'The LSDB as nodes, links and prefixes, as SPF reached them' do
                 cmd 'area', 'One area' do

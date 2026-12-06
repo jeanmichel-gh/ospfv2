@@ -197,7 +197,7 @@ module OSPFv2
           text = @client.call('show.configuration', format: set ? 'set' : 'curly')
           return pipe(text, pipes.reject { |p| p == %w[display set] }, nil)
         end
-        method = "show.#{a[:view] == :spf_run ? :spf : a[:view]}"
+        method = "show.#{{ spf_run: :spf, backups: :routes }.fetch(a[:view], a[:view])}"
         params = a[:view] == :database ? { detail: a[:detail] || a[:style] == :ios } : {}
         params = { run: args.first.to_i } if a[:view] == :spf_run
         params = a[:scope] ? { scope: a[:scope] } : { area: args.first } if a[:view] == :topology

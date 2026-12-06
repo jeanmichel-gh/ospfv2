@@ -2,7 +2,7 @@
 
 Status: approved by the owner, merged in #85 (2026-12-04). The open
 questions at the end keep their recommended answers until the owner
-changes them. Step 1 is built, below.
+changes them. Step 1 is built (#87), and 2a, below.
 
 This is step 6 of `docs/design/sr-ospf.md`, left there for "a spec of
 its own", and step 10 of `docs/design/flex-algo.md`, TI-LFA per
@@ -757,6 +757,39 @@ One topic each, in ospfv2 unless said, in this order:
    - 2a. The statements, `Backups` after each SPF, `backup` in
      `show.routes` and `show.labels`, `show.ti_lfa`, the `ti_lfa` event,
      ospf-cli's forms.
+
+     As built:
+     - `core/ti_lfa/backups.rb`, `TiLfa::Backups`, at the end of
+       `Instance#compute_labels`, so after each SPF run and each label
+       table. `Instance#ti_lfa=` takes `{ interfaces: { name => :link },
+       maximum_labels: }`; the daemon sets it on each commit, with no
+       interface restart.
+     - A route is repaired toward `Route#advr`. A route whose next hops
+       are partly on X is `Ecmp` before the graph is asked: a prefix two
+       routers advertise at one cost has next hops the advertiser's
+       vertex alone does not. A route with a next hop of ours on X with
+       no gateway (our own network there) is not covered.
+     - `virtual_link` is a route whose area is not the protected
+       interface's: its next hop is through a virtual link.
+     - The statements: `backup-spf-options` with
+       `use-post-convergence-lfa`, `use-source-packet-routing` and
+       `maximum-labels` (2 to 30, default 30), and `post-convergence-lfa`
+       on an interface, empty. `node-protection` under it waits for step
+       3. A passive interface's is a warning and protects nothing.
+     - `show.ti_lfa` adds `interfaces`, the configured ones; `kernel` is
+       false until 2b. The `ti_lfa` event's message names a broadcast
+       interface's network by the DR's address.
+     - ospf-cli: `show ospf backup coverage` and `show ospf backup spf`,
+       Junos's names (Juniper's "show ospf ospf3 backup coverage" and
+       "show ospf ospf3 backup spf" pages); `show ip ospf fast-reroute
+       prefix-summary` and `show ip ospf rib`, IOS XE's names for OSPF's
+       per-prefix LFA. Cisco's pages found do not show TI-LFA in them;
+       the tables are ospfd's own, the same in both styles.
+     - Tests: `test/unit/core/ti_lfa_backups_test.rb` (rings with 5.1 and
+       5.2, labels in the first hop's and Q's SRGBs, the label route, the
+       event, `external`, `too_deep`, a broadcast interface);
+       `test/unit/daemon/ti_lfa_test.rb` (the views, a commit on and
+       off, a refused commit, ospf-cli's forms); `model_test.rb`.
    - 2b. Backup routes in the kernel at the metric plus 100, the
      sysctls, `show.fib`'s rows; the netlink octets and the kernel test.
    - 2c. Carrier loss kills the neighbors at once: `IFF_RUNNING` and an

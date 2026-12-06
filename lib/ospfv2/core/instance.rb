@@ -9,6 +9,7 @@ require_relative 'router_information'
 require_relative 'extended'
 require_relative 'link_attributes'
 require_relative 'sr_labels'
+require_relative 'ti_lfa'
 require_relative 'lsdb'
 require_relative 'wire'
 require_relative 'neighbor'
@@ -91,6 +92,9 @@ module OSPFv2
         @link_oids = {}    # [area id, link key] => opaque ID of its extended link LSA
         @prefix_oids = {}  # [area id, "p/len"] => opaque ID of an inter-area extended prefix LSA
         @sr_labels = nil
+        @ti_lfa = nil      # { interfaces: { name => :link }, maximum_labels: }
+        @ti_lfa_backups = nil
+        @ti_lfa_data = nil # the last summaries told in a ti_lfa event
         @sr_found = []     # findings already announced (sr_finding)
         @labels_pending = false
         @loop = loop
@@ -335,6 +339,40 @@ module OSPFv2
         (found - @sr_found).each { announce_sr_finding(_1) }
         @sr_found = found
         @areas.each_value(&:schedule_origination) if abr? && old != @sr_labels&.sids
+        compute_backups
+      end
+
+      # TI-LFA (docs/design/ti-lfa.md), or nil for off:
+      #   { interfaces: { "eth1" => :link }, maximum_labels: 30 }
+      # Its backups need SR: they are SR labels.
+      attr_reader :ti_lfa
+
+      # The backups of the last calculation (TiLfa::Backups), or nil.
+      attr_reader :ti_lfa_backups
+
+      def ti_lfa=(cfg)
+        @ti_lfa = cfg && { interfaces: cfg[:interfaces].dup.freeze,
+                           maximum_labels: cfg[:maximum_labels] || TiLfa::MAX_DEPTH }.freeze
+        compute_backups if @running
+      end
+
+      # TI-LFA's backups for this table, after the label table. A ti_lfa
+      # event when what an interface protects changes.
+      def compute_backups
+        on = @ti_lfa && @sr_labels && !@ti_lfa[:interfaces].empty?
+        @ti_lfa_backups = on ? TiLfa::Backups.new(self, **@ti_lfa).compute : nil
+        data = @ti_lfa_backups&.to_data
+        return if data == @ti_lfa_data
+        @ti_lfa_data = data
+        text = data.nil? ? 'off' : data.map { |s| ti_lfa_text(s) }.join('; ')
+        log(:info, nil, "TI-LFA: #{text.empty? ? 'nothing to protect' : text} (RFC 9855)", kind: :ti_lfa,
+                                                                                         enabled: !data.nil?, protecting: data || [])
+      end
+
+      def ti_lfa_text(s)
+        reasons = s[:unprotected].map { |k, v| "#{v} #{k}" }
+        "#{s[:interface]} #{s[:neighbor] || "network #{s[:network]}"}: #{s[:protected]} protected, #{s[:ecmp]} ecmp" \
+          "#{reasons.empty? ? '' : ", unprotected #{reasons.join(', ')}"}"
       end
 
       def schedule_labels

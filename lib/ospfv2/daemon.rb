@@ -313,6 +313,7 @@ module OSPFv2
       apply_areas(model.areas)
       apply_bfd(model.interfaces)
       sync_interfaces
+      @instance.ti_lfa = model.ti_lfa
       apply_virtual_links(model.virtual_links)
       @export = model.export
       export_routes
