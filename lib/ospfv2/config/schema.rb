@@ -182,6 +182,29 @@ module OSPFv2
               leaf 'table', Schema.hint(T.range(1, 4_294_967_295), '<table-id>'), help: 'Kernel table (default 254, main)'
               flag 'no-install', help: 'Compute routes, do not install them'
             end
+            # Junos's hierarchy: [edit routing-options flex-algorithm id
+            # definition], as its OSPF flex-algo page puts it (read
+            # 2026-12-06; its set lines did not load). metric-type's words
+            # are Junos's; srlg exclude is ospfd's own. Calculation type 0,
+            # SPF, always (docs/design/flex-algo.md, "Configuration").
+            list 'flex-algorithm', key: Schema.hint(T.range(128, 255), '<128..255>'),
+                                   help: 'A flexible algorithm (RFC 9350), for the IGPs that take part in it' do
+              container 'definition', help: 'The definition (FAD) an IGP taking part sends' do
+                leaf 'metric-type', Schema.hint(T.one_of('igp-metric', 'delay-metric', 'te-metric'),
+                                                '<igp-metric|delay-metric|te-metric>'),
+                     help: 'Metric the paths add up (default igp-metric)'
+                leaf 'priority', Schema.hint(T.range(0, 255), '<0..255>'),
+                     help: 'Highest wins among the definitions sent, then highest router ID (default 0)'
+                container 'admin-groups', help: 'Link colors, names from protocols ospf admin-groups' do
+                  list 'exclude', key: NAME, help: 'Prune links with this color'
+                  list 'include-any', key: NAME, help: 'Keep links with any of these colors'
+                  list 'include-all', key: NAME, help: 'Keep links with all of these colors'
+                end
+                container 'srlg', help: 'Shared risk link groups (RFC 4203)' do
+                  list 'exclude', key: Schema.hint(T.range(0, 4_294_967_295), '<srlg>'), help: 'Prune links in this group'
+                end
+              end
+            end
           end
           container 'policy-options', help: 'Routing policy' do
             list 'policy-statement', key: NAME, help: 'A named policy' do
@@ -236,6 +259,16 @@ module OSPFv2
                 flag 'explicit-null', help: 'Set NP and E on our Node-SID: the hop before us sends explicit null'
                 container 'node-segment', help: 'The Node-SID on the router ID\'s /32, a passive interface\'s address' do
                   leaf 'ipv4-index', Schema.hint(T.range(0, 1_048_559), '<index>'), help: 'Index in the SRGB'
+                end
+                # Junos's place for an IGP's flex-algorithms, as its IS-IS
+                # has it; no-participate is ospfd's own (isisd's participate:
+                # false).
+                list 'flex-algorithm', key: Schema.hint(T.range(128, 255), '<128..255>'),
+                                       help: 'Take part in a flexible algorithm (RFC 9350)' do
+                  flag 'no-participate', help: 'Configured, not taking part: no SIDs, no routes; the definition is still sent'
+                  container 'node-segment', help: 'A Node-SID for this algorithm on the router ID\'s /32' do
+                    leaf 'ipv4-index', Schema.hint(T.range(0, 1_048_559), '<index>'), help: 'Index in the SRGB'
+                  end
                 end
               end
               # Junos's [edit protocols ospf backup-spf-options], the three

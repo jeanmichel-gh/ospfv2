@@ -31,7 +31,8 @@ module OSPFv2
       }.freeze
 
       # Kinds of events ospfd streams (Daemon::Events::KINDS).
-      EVENT_KINDS = %w[neighbor interface dr drop spf spf_skipped routes topology lsa router virtual_link commit log ti_lfa].freeze
+      EVENT_KINDS = %w[neighbor interface dr drop spf spf_skipped routes topology lsa router virtual_link commit log ti_lfa
+                       flex_algo].freeze
 
       ROUTER_ID = { name: '<router-id>', match: /\A\d{1,3}(\.\d{1,3}){3}\z/ }.freeze
       NUMBER = { name: '<number>', match: /\A\d+\z/ }.freeze
@@ -152,6 +153,8 @@ module OSPFv2
             cmd 'events', 'Recent protocol events', action: { view: :log, style: :junos }
             cmd 'statistics', 'Packet counters per interface', action: { view: :statistics, style: :junos }
             cmd 'segment-routing', 'SR-MPLS: our blocks and Adj-SIDs, each SR router', action: { view: :segment_routing, style: :junos }
+            # Junos's name (show ospf flex-algorithm); the table is ospfd's own.
+            cmd 'flex-algorithm', 'Flexible algorithms (RFC 9350): the winning definitions, taking part', action: { view: :flex_algo, style: :junos }
             # Junos's names (show ospf backup coverage, show ospf backup
             # spf); the tables are ospfd's own.
             cmd 'backup', 'TI-LFA backups (RFC 9855)' do
@@ -187,6 +190,8 @@ module OSPFv2
               cmd 'statistics', 'SPF runs', action: { view: :spf, style: :ios }
               cmd 'traffic', 'Packet counters per interface', action: { view: :statistics, style: :ios }
               cmd 'segment-routing', 'SR-MPLS: our blocks and Adj-SIDs, each SR router', action: { view: :segment_routing, style: :ios }
+              # IOS XR's name (show ospf flex-algo); the table is ospfd's own.
+              cmd 'flex-algo', 'Flexible algorithms (RFC 9350): the winning definitions, taking part', action: { view: :flex_algo, style: :ios }
               # IOS XE's names for LFA (show ip ospf fast-reroute
               # prefix-summary, show ip ospf rib); the tables are ospfd's own.
               cmd 'fast-reroute', 'TI-LFA backups (RFC 9855)' do
