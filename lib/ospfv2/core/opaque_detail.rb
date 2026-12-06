@@ -26,6 +26,7 @@ module OSPFv2
       ADJ_SID_FLAGS = { 0x80 => 'B', 0x40 => 'V', 0x20 => 'L', 0x10 => 'G', 0x08 => 'P' }.freeze # RFC 8665 6.1
       LINK_TYPES = { 1 => 'p2p', 2 => 'transit', 3 => 'stub', 4 => 'virtual' }.freeze # RFC 2328 A.4.2
       DELAY_FLAGS = { 0x80 => 'A' }.freeze # RFC 7471 sections 4.1 and 4.2
+      FAPM_FLAGS = { 0x80 => 'E' }.freeze # RFC 9350 section 9
 
       BODIES = { RI::OPAQUE_TYPE => RI::Body, XP::OPAQUE_TYPE => XP::Body, XL::OPAQUE_TYPE => XL::Body }.freeze
 
@@ -46,6 +47,7 @@ module OSPFv2
           { type: 1, name: 'informational-capabilities', bits: bits.map { CAPABILITIES[_1] || "bit-#{_1}" } }
         when RI::SrAlgorithm then { type: 8, name: 'sr-algorithm', algorithms: t.algorithms }
         when RI::SidLabelRange, RI::Srlb then range(t)
+        when RI::Fad then fad(t)
         when XP::Prefix
           { type: 1, name: 'extended-prefix', route_type: t.route_type, prefix: t.prefix_s, af: t.af,
             flags: flags(t.flags, PREFIX_FLAGS), sub_tlvs: t.subs.map { sub(_1) } }
@@ -69,6 +71,10 @@ module OSPFv2
             .merge(sid(t, XL::AdjSid::V, XL::AdjSid::L, :adj_sid_vl_invalid))
         when RI::SidLabel then { type: 1, name: 'sid-label' }.merge(t.label? ? { label: t.sid } : { sid: t.sid })
         when XL::Asla then asla(t)
+        when RI::FadFlags then { type: t.type, name: t.name }.merge(t.to_hash.except(:type))
+        when XP::Fapm
+          d = { type: t.type, name: t.name }
+          t.wrong_size? ? d.merge(hex: t.to_hash[:value]) : d.merge(algorithm: t.algorithm, flags: flags(t.flags, FAPM_FLAGS), metric: t.metric)
         when XL::FixedAttribute, XL::WordsAttribute then attribute(t)
         else unknown(t)
         end
@@ -92,6 +98,15 @@ module OSPFv2
         d[:finding] = 'range_two_sid_labels' if t.sid_labels > 1
         others = t.subs.reject { _1.is_a?(RI::SidLabel) }
         others.empty? ? d : d.merge(sub_tlvs: others.map { sub(_1) })
+      end
+
+      # RFC 9350 section 5.2: the metric type by name when it has one, as
+      # isisd gives it; the sub-TLVs by registry name (section 18.4.8).
+      def fad(t)
+        d = { type: t.type, name: t.name }
+        return d.merge(hex: t.short.unpack1('H*')) if t.short
+        d.merge(algorithm: t.algorithm, metric_type: t.metric_name, calc_type: t.calc_type, priority: t.priority,
+                sub_tlvs: t.subs.map { sub(_1) })
       end
 
       # RFC 9492 section 5: the applications by letter, other bits by

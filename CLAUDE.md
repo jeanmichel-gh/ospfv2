@@ -192,6 +192,7 @@ others the code cites:
 | 7684, 7770, 8665 | extended LSAs, Router Information, SR | `core/validation.rb`, `fault.rb`, `core/tlv.rb`, `core/router_information.rb`, `core/extended.rb` |
 | 3630 | TE LSAs | `lsa/traffic_engineering.rb`, `lsa/tlv/` |
 | 9492, 7471, 7308, 4203 | link attributes per application (ASLA), delay, extended admin groups, SRLG; with 3630's admin group and TE metric | `core/extended.rb`, `core/opaque_detail.rb`, `dissect.rb` |
+| 9350 | flex-algo: the FAD and its sub-TLVs, the FAPM, their findings | `core/router_information.rb`, `core/extended.rb`, `core/validation.rb`, `fault.rb`, `dissect.rb` |
 | 4915 | multi-topology metrics | `ie/`, `lsa/external.rb` |
 | 1071 | the packet checksum | `core/wire.rb`, `core/auth.rb` |
 | 9855, 5286, 6987 | TI-LFA; LFA's broadcast and costed-out cases; MaxLinkMetric | `core/ti_lfa.rb`, `core/ti_lfa/graph.rb`, `core/ti_lfa/backups.rb` |
@@ -501,8 +502,9 @@ The build follows `docs/design/flex-algo.md`, "Pull requests".
 | Step | What | Status |
 | --- | --- | --- |
 | 1 | Link attributes, codec: ASLA and its six sub-TLVs, the detail, the dissector's keys | Done, #84 |
-| 2 | Link attributes, origination and reading: the interface leaves and `admin-groups`, `LinkAttributes`, `show.topology`, the ASLA findings and fault entries | In its pull request |
-| 3 to 8 | FAD and FAPM, selection, calculation, the simulator, FRR, the lab | Not started |
+| 2 | Link attributes, origination and reading: the interface leaves and `admin-groups`, `LinkAttributes`, `show.topology`, the ASLA findings and fault entries | Done, #88 |
+| 3 | FAD and FAPM, codec: RI TLV 16 and its sub-TLVs, the FAPM, the detail, the dissector's keys, the FAD and FAPM findings and fault entries; `fad_unsupported` moves to step 4 | In its pull request |
+| 4 to 8 | Selection, calculation, the simulator, FRR, the lab | Not started |
 
 ### TI-LFA in ospfd, P3 for OSPF
 

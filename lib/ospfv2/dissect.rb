@@ -68,6 +68,8 @@ module OSPFv2
     # The SABM's first octet (RFC 9492 section 5; X, RFC 9350 section 12)
     # and the delay sub-TLVs' A bit (RFC 7471 sections 4.1 and 4.2).
     SABM_FLAGS = { 0x80 => 'R', 0x40 => 'S', 0x20 => 'F', 0x10 => 'X' }.freeze
+    FAD_FLAGS = { 0x80 => 'M' }.freeze # RFC 9350 section 7.4
+    FAPM_FLAGS = { 0x80 => 'E' }.freeze # RFC 9350 section 9
     DELAY_FLAGS = { 0x80 => 'A' }.freeze
 
     module_function
@@ -479,7 +481,7 @@ module OSPFv2
 
       # Each top-level TLV of the opaque types the core reads, by type.
       OPAQUE_TLVS = {
-        4 => { 8 => :sr_algorithm, 9 => :sid_label_range, 14 => :srlb },
+        4 => { 8 => :sr_algorithm, 9 => :sid_label_range, 14 => :srlb, 16 => :fad },
         7 => { 1 => :extended_prefix },
         8 => { 1 => :extended_link }
       }.freeze
@@ -581,7 +583,7 @@ module OSPFv2
         plen = u8(v + 1)
         kids = [field('route type', v, 1, rt), num('prefix length', v + 1, 1), num('address family', v + 2, 1),
                 bits('flags', v + 3, 1, PREFIX_FLAGS), addr('address prefix', v + 4)]
-        subs = tlvs(v + 8, stop, { 2 => :prefix_sid }, 'sub-TLV')
+        subs = tlvs(v + 8, stop, { 2 => :prefix_sid, 3 => :fapm }, 'sub-TLV')
         tlv('Extended Prefix', 'extended-prefix', o, head, stop, kids + subs, "#{ip4(v + 4)}/#{plen} route type #{rt}")
       end
 
@@ -592,6 +594,59 @@ module OSPFv2
         f, show = sid(v + 4, stop)
         kids = [fl, num('reserved', v + 1, 1), num('MT-ID', v + 2, 1), num('algorithm', v + 3, 1), f].compact
         tlv('Prefix-SID', 'prefix-sid', o, head, stop, kids, [show, "flags #{fl.show}"].compact.join(' '))
+      end
+
+      # The Flexible Algorithm Prefix Metric (RFC 9350 section 9):
+      # algorithm, flags (E), 2 reserved octets, a 4-octet metric.
+      def fapm(o, head, v, stop)
+        return tlv('FAPM', 'fapm', o, head, stop, []) unless stop - v == 8
+        fl = bits('flags', v + 1, 1, FAPM_FLAGS)
+        kids = [num('algorithm', v, 1), fl, num('reserved', v + 2, 2), num('metric', v + 4, 4)]
+        tlv('FAPM', 'fapm', o, head, stop, kids, "algorithm #{u8(v)} metric #{u32(v + 4)}#{u8(v + 1).anybits?(0x80) ? ' E' : ''}")
+      end
+
+      # ---- the Flexible Algorithm Definition (RFC 9350 sections 5.2, 7)
+
+      FAD_SUB_TLVS = { 1 => :fad_exclude_admin_group, 2 => :fad_include_any_admin_group,
+                       3 => :fad_include_all_admin_group, 4 => :fad_flags, 5 => :fad_exclude_srlg }.freeze
+      METRIC_TYPES = { 0 => 'igp', 1 => 'delay', 2 => 'te' }.freeze
+
+      # The FAD TLV: algorithm, metric type, calculation type, priority,
+      # then its own sub-TLVs (section 18.4.8's registry).
+      def fad(o, head, v, stop)
+        return tlv('Flex-Algo Definition', 'flex-algo-definition', o, head, stop, [truncated(v, stop)].compact) if v + 4 > stop
+        m = u8(v + 1)
+        kids = [num('flex-algorithm', v, 1), field('metric type', v + 1, 1, m, METRIC_TYPES.fetch(m, m.to_s)),
+                num('calc type', v + 2, 1), num('priority', v + 3, 1)]
+        subs = tlvs(v + 4, stop, FAD_SUB_TLVS, 'sub-TLV')
+        tlv('Flex-Algo Definition', 'flex-algo-definition', o, head, stop, kids + subs,
+            "#{u8(v)} metric #{METRIC_TYPES.fetch(m, m)} calc #{u8(v + 2)} priority #{u8(v + 3)}")
+      end
+
+      # Sections 7.1 to 7.3: each an Extended Admin Group (RFC 7308).
+      def fad_admin_group(name, key, o, head, v, stop)
+        kids = (v...(stop - 3)).step(4).map { num('extended admin group', _1, 4) }
+        tlv(name, key, o, head, stop, kids, "groups #{groups(v, stop).join(' ')}")
+      end
+
+      def fad_exclude_admin_group(o, head, v, stop) = fad_admin_group('Exclude Admin Group', 'exclude-admin-group', o, head, v, stop)
+      def fad_include_any_admin_group(o, head, v, stop) = fad_admin_group('Include-Any Admin Group', 'include-any-admin-group', o, head, v, stop)
+      def fad_include_all_admin_group(o, head, v, stop) = fad_admin_group('Include-All Admin Group', 'include-all-admin-group', o, head, v, stop)
+
+      # Section 7.4: flags from bit 0, the first octet's most significant;
+      # M is bit 0. The first octet's bits named, the rest in hex.
+      def fad_flags(o, head, v, stop)
+        return tlv('FAD Flags', 'flex-algo-definition-flags', o, head, stop, []) if v >= stop
+        fl = bits('flags', v, 1, FAD_FLAGS)
+        kids = [fl]
+        kids << field('flags rest', v + 1, stop - v - 1, hex(v + 1, stop - v - 1)) if stop - v > 1
+        tlv('FAD Flags', 'flex-algo-definition-flags', o, head, stop, kids, fl.show)
+      end
+
+      # Section 7.5: 32-bit SRLG values.
+      def fad_exclude_srlg(o, head, v, stop)
+        kids = (v...(stop - 3)).step(4).map { num('SRLG', _1, 4) }
+        tlv('Exclude SRLG', 'exclude-srlg', o, head, stop, kids, "srlg #{kids.map(&:value).join(' ')}")
       end
 
       # The Extended Link TLV (RFC 7684 section 3.1).

@@ -722,6 +722,18 @@ first).
 - `prefix_sid_multiple` and `prefix_sid_algorithm` already cover the
   per-algorithm Prefix-SID cases (RFC 8665 section 5).
 
+**Built in step 3, 2026-12-06.**
+
+- **Strict `fad_twice`.** Under `:strict`, `fad_twice` is `:ignore_fads`:
+  every FAD in that router's LSA.
+- **`fad_unsupported` moved to step 4.** It turns on what ospfd
+  supports, and on the winning FAD alone, so selection finds it.
+  Validation reads one LSA at a time and cannot.
+- **A FAD shorter than its four fixed octets** is `tlv_overrun`, as a
+  SID/Label Range shorter than its four is.
+- **A FAPM not 8 octets long** is not read and makes no finding: RFC
+  9350 gives no rule for it.
+
 ### 3. The fault catalog
 
 `OSPFv2::Fault` gains:

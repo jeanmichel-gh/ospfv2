@@ -31,6 +31,9 @@ module OSPFv2
   #   :ignore_subtlv    that ASLA sub-TLV, or that link attribute, is not read.
   #   :ignore_attribute that attribute is not used for flex-algo, from any sub-TLV.
   #   :use_ag           the Admin Group gives groups 0 to 31, the EAG the rest.
+  #   :ignore_fad    that FAD TLV is left out of selection.
+  #   :ignore_fads   every FAD in that router's LSA is left out of selection.
+  #   :ignore_fapm   that FAPM is not read.
   module Validation
     POLICIES = %i[rfc strict lenient].freeze
     # :rfc2328 rules are the receive path's checks on packets this spec
@@ -195,6 +198,56 @@ module OSPFv2
                description: 'an Admin Group and an Extended Admin Group that differ in groups 0 to 31',
                actions: { rfc: :use_ag, strict: :ignore_attribute, lenient: :use_ag }),
 
+      # ---- The FAD (RFC 9350 sections 5.2, 5.3, 7), on the RI LSA
+      # (docs/design/flex-algo.md, "Validation on receive"). Selection
+      # acts on them (step 4).
+      # Algorithms below 128 are not flexible, so lenient cannot use it.
+      Rule.new(name: :fad_algorithm_range, group: :flex_algo,
+               clause: 'RFC 9350 section 5.3: "The value of the Flex-Algorithm MUST be between 128 and 255 ' \
+                       'inclusive. If it is not, the FAD TLV MUST be ignored"',
+               description: 'a FAD TLV for an algorithm outside 128 to 255',
+               actions: always(:ignore_fad)),
+      Rule.new(name: :fad_twice, group: :flex_algo,
+               clause: 'RFC 9350 section 5.2: "When multiple OSPF FAD TLVs, for the same Flexible Algorithm, are ' \
+                       'received from a given router, the receiver MUST use the first occurrence of the TLV in the ' \
+                       'RI LSA"',
+               description: 'a Router Information LSA with two FAD TLVs for one algorithm',
+               actions: { rfc: :use_first, strict: :ignore_fads, lenient: :use_first }),
+      # Which of the two to read cannot be told, so lenient ignores it too.
+      Rule.new(name: :fad_subtlv_twice, group: :flex_algo,
+               clause: 'RFC 9350 section 7.1: "The OSPF FAEAG sub-TLV MUST NOT appear more than once in an OSPF ' \
+                       'FAD TLV. If it appears more than once, the OSPF FAD TLV MUST be ignored by the receiver"; ' \
+                       'sections 7.2 to 7.5, the same for the others',
+               description: 'a FAD TLV with one of its sub-TLVs 1 to 5 twice',
+               actions: always(:ignore_fad)),
+      # The MUST is the sender's alone; ospfd ignores the FAD and says so,
+      # as isisd does (isis decision 6). Lenient reads the whole words.
+      Rule.new(name: :fad_length, group: :flex_algo,
+               clause: 'RFC 9350 section 7.1: its Length "MUST be a multiple of 4 octets"; sections 7.2 to 7.5, ' \
+                       'the same for the others',
+               description: 'a FAD sub-TLV whose length is not a multiple of 4',
+               actions: { rfc: :ignore_fad, strict: :ignore_fad, lenient: :use }),
+
+      # ---- The FAPM (RFC 9350 sections 9, 13.1), on the extended prefix LSA
+      # No flex-algo has the number, so lenient cannot use it.
+      Rule.new(name: :fapm_algorithm_range, group: :flex_algo,
+               clause: 'RFC 9350 section 9: the FAPM\'s Flex-Algorithm is a "single octet value between 128 and 255 ' \
+                       'inclusive"',
+               description: 'a FAPM for an algorithm outside 128 to 255',
+               actions: always(:ignore_fapm)),
+      Rule.new(name: :fapm_twice, group: :flex_algo,
+               clause: 'RFC 9350 section 9: "If it appears more than once with the same Flex-Algorithm value, the ' \
+                       'first instance MUST be used and any subsequent instances MUST be ignored"',
+               description: 'an Extended Prefix TLV with two FAPMs for one algorithm',
+               actions: { rfc: :use_first, strict: :ignore_lsa, lenient: :use_first }),
+      # The RFC says it is ignored in the calculation, so no policy uses it.
+      Rule.new(name: :fapm_intra_area, group: :flex_algo,
+               clause: 'RFC 9350 section 13.1: "The FAPM MUST NOT be advertised with ... OSPFv2 intra-area ... routes. ' \
+                       'If the FAPM is advertised for these route-types, it MUST be ignored during the prefix ' \
+                       'reachability calculation"',
+               description: 'a FAPM on an intra-area prefix, route type 1 (RFC 7684 section 2.1)',
+               actions: always(:ignore_fapm)),
+
       # The rest of the LSA cannot be read, so no policy uses it.
       Rule.new(name: :tlv_overrun, group: :sr,
                clause: 'RFC 8665 section 9: "if the length is invalid, the LSA in which it is advertised is ' \
@@ -239,7 +292,7 @@ module OSPFv2
       when OPAQUE_EXT_PREFIX
         found = extended(body, subject, 1, 8) { |sub| prefix_sid(sub, subject) }
         found + twice(body, subject, :prefix_tlv_twice) { |v| v.byteslice(1, 1) + v.byteslice(4, 4).to_s } +
-          multiple_sids(body, subject)
+          multiple_sids(body, subject) + fapms(body, subject)
       when OPAQUE_EXT_LINK
         found = extended(body, subject, 1, 12) { |sub| adj_sid(sub, subject) }
         found + twice(body, subject, :link_tlv_twice) { |_| :link } +
@@ -285,7 +338,63 @@ module OSPFv2
         labels = subs.count { _1[0] == 1 }
         found << finding(:range_two_sid_labels, subject, "#{what} with #{labels} SID/Label sub-TLVs") if labels > 1
       end
+      bad = list.find { _1[0] == FAD && _1[1].bytesize < 4 }
+      return overrun("TLV #{FAD} of length #{bad[1].bytesize}, less than its 4 fixed octets", subject) if bad
+      fads = list.select { _1[0] == FAD }
+      fads.each do |_, value|
+        subs, bad = tlvs(value.byteslice(4..))
+        return overrun("in TLV #{FAD}: #{bad}", subject) if bad
+        found.concat(fad(value.getbyte(0), subs, "#{subject} flex-algo #{value.getbyte(0)}"))
+      end
+      fads.map { _1[1].getbyte(0) }.tally.each do |algo, n|
+        found << finding(:fad_twice, "#{subject} flex-algo #{algo}", "#{n} FAD TLVs") if n > 1
+      end
       found
+    end
+
+    # ---- the FAD (RFC 9350 sections 5.3, 7) and the FAPM (9, 13.1)
+
+    FAD = 16
+    # Section 7's sub-TLVs, the ones its once-only and length rules name.
+    FAD_SUB_TLVS = (1..5)
+    FLEX_ALGORITHMS = (128..255)
+    FAPM = 3
+    INTRA_AREA = 1 # RFC 7684 section 2.1's route type
+
+    # One FAD's findings: its algorithm, and its sub-TLVs 1 to 5.
+    def fad(algorithm, subs, where)
+      found = []
+      found << finding(:fad_algorithm_range, where, "algorithm #{algorithm}, outside 128 to 255") unless FLEX_ALGORITHMS.cover?(algorithm)
+      known = subs.select { FAD_SUB_TLVS.cover?(_1[0]) }
+      known.map(&:first).tally.each do |type, n|
+        found << finding(:fad_subtlv_twice, where, "sub-TLV #{type} #{n} times") if n > 1
+      end
+      known.each do |type, v|
+        found << finding(:fad_length, where, "sub-TLV #{type} of length #{v.bytesize}, not a multiple of 4") unless (v.bytesize % 4).zero?
+      end
+      found
+    end
+
+    # Each Extended Prefix TLV's FAPMs of 8 octets: those of another size
+    # are not read, so they make no finding.
+    def fapms(body, subject)
+      list, bad = tlvs(body)
+      return [] if bad
+      list.flat_map do |type, value|
+        next [] unless type == 1 && value.bytesize >= 8
+        subs, bad = tlvs(value.byteslice(8..))
+        next [] if bad
+        where = "#{subject} prefix #{Core::Addr.to_s(value.byteslice(4, 4).unpack1('N'))}/#{value.getbyte(1)}"
+        algos = subs.select { _1[0] == FAPM && _1[1].bytesize == 8 }.map { _1[1].getbyte(0) }
+        found = algos.uniq.reject { FLEX_ALGORITHMS.cover?(_1) }.map do |a|
+          finding(:fapm_algorithm_range, where, "FAPM for algorithm #{a}, outside 128 to 255")
+        end
+        algos.tally.each { |a, n| found << finding(:fapm_twice, where, "#{n} FAPMs for algorithm #{a}") if n > 1 }
+        if value.getbyte(0) == INTRA_AREA
+          algos.uniq.each { found << finding(:fapm_intra_area, where, "FAPM for algorithm #{_1} on an intra-area prefix") }
+        end
+        found
+      end
     end
 
     # An extended prefix (RFC 7684 section 2.1) or link (3.1) LSA: TLV

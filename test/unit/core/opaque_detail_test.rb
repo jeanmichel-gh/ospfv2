@@ -66,6 +66,42 @@ class TestCoreOpaqueDetail < Test::Unit::TestCase
     assert_equal 'asla', D.of(8, xl::Body.new(tlvs: [link]).encode)[:tlvs][0][:sub_tlvs][0][:name]
   end
 
+  # The FAD (RFC 9350 section 5.2) and its sub-TLVs, by registry name.
+  def test_flex_algo_definition
+    ri = RouterInformation
+    fad = ri::Fad.new(algorithm: 128, metric_type: 'delay', priority: 200, subs: [
+                        ri::FadExcludeAdminGroup.new(groups: [1]), ri::FadIncludeAnyAdminGroup.new(groups: [2, 40]),
+                        ri::FadIncludeAllAdminGroup.new(groups: [3]), ri::FadFlags.new(flags: %w[M], bits: [5]),
+                        ri::FadExcludeSrlg.new(srlgs: [10])
+                      ])
+    assert_equal({ type: 16, name: 'flex-algo-definition', algorithm: 128, metric_type: 'delay', calc_type: 0, priority: 200,
+                   sub_tlvs: [
+                     { type: 1, name: 'exclude-admin-group', groups: [1] },
+                     { type: 2, name: 'include-any-admin-group', groups: [2, 40] },
+                     { type: 3, name: 'include-all-admin-group', groups: [3] },
+                     { type: 4, name: 'flex-algo-definition-flags', flags: ['M'], bits: [5] },
+                     { type: 5, name: 'exclude-srlg', srlgs: [10] }
+                   ] }, D.tlv(fad))
+    assert_equal 'flex-algo-definition', D.of(4, ri::Body.new(tlvs: [fad]).encode)[:tlvs][0][:name]
+    assert_equal({ type: 16, name: 'flex-algo-definition', algorithm: 129, metric_type: 7, calc_type: 1, priority: 0,
+                   sub_tlvs: [] }, D.tlv(ri::Fad.new(algorithm: 129, metric_type: 7, calc_type: 1)), 'an unknown metric type by number')
+    assert_equal({ type: 16, name: 'flex-algo-definition', hex: '8000' }, D.tlv(ri::Fad.new(short: '8000')))
+    assert_equal({ type: 4, name: 'flex-algo-definition-flags', flags: [], length: 1 },
+                 D.sub(ri::FadFlags.new(length: 1)))
+    assert_equal({ type: 5, name: 'exclude-srlg', srlgs: [10], rest: '0001' }, D.sub(ri::FadExcludeSrlg.new(srlgs: [10], rest: '0001')))
+  end
+
+  # The FAPM (RFC 9350 section 9) under its Extended Prefix TLV.
+  def test_fapm
+    xp = ExtendedPrefix
+    p = xp::Prefix.new(route_type: 5, prefix: '192.0.2.0/24', subs: [xp::Fapm.new(algorithm: 128, flags: xp::Fapm::E, metric: 20),
+                                                                     xp::Fapm.new(algorithm: 129, metric: 7)])
+    assert_equal [{ type: 3, name: 'fapm', algorithm: 128, flags: ['E'], metric: 20 },
+                  { type: 3, name: 'fapm', algorithm: 129, flags: [], metric: 7 }],
+                 D.of(7, xp::Body.new(tlvs: [p]).encode)[:tlvs][0][:sub_tlvs]
+    assert_equal({ type: 3, name: 'fapm', hex: '80000000' }, D.sub(xp::Fapm.new(value: '80000000')))
+  end
+
   def test_wrong_link_attributes_give_hex
     xl = ExtendedLink
     assert_equal({ type: 22, name: 'te-metric', hex: '0064' }, D.sub(xl::TeMetric.new(value: '0064')))
@@ -81,8 +117,8 @@ class TestCoreOpaqueDetail < Test::Unit::TestCase
   end
 
   def test_unknown_ones_give_hex
-    fad = [16, 4, 128, 0, 0, 0].pack('nnC4')
-    assert_equal({ type: 16, hex: '80000000' }, D.of(4, fad)[:tlvs].first)
+    other = [32_768, 4, 128, 0, 0, 0].pack('nnC4')
+    assert_equal({ type: 32_768, hex: '80000000' }, D.of(4, other)[:tlvs].first)
     assert_equal({ hex: 'abcd' }, D.of(1, "\xab\xcd".b), 'TE is not decoded')
   end
 

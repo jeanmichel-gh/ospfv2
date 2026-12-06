@@ -545,7 +545,9 @@ With opaque on, ospfd sends a Router Information LSA (RFC 7770) in each area: ty
 it adds the SR-Algorithm, SID/Label Range and SRLB TLVs. `show.database` with
 `detail` decodes an RI LSA's TLVs, and an extended prefix or extended link LSA's
 (RFC 7684) with their Prefix-SID, Adj-SID and LAN Adj-SID sub-TLVs; an unknown TLV is
-kept as `type` and `value`.
+kept as `type` and `hex`. For flex-algo (RFC 9350) it decodes the FAD TLV
+(`flex-algo-definition`) with its sub-TLVs, and the FAPM (`fapm`) under an extended
+prefix; ospfd neither sends nor uses them yet.
 
 ### Show commands
 
@@ -658,8 +660,9 @@ docker run --rm --network host --cap-add NET_RAW \
 stdin) and prints each OSPF packet dissected, one JSON line per packet: every field with its
 byte offset, length and bit mask, every byte in a field, checksums verified. A console uses it
 to decode packets at the byte level. The TLVs of the RI, extended prefix and extended link
-LSAs are nested fields; each SR TLV and link attribute sub-TLV has a `key` (`prefix-sid`,
-`adj-sid`, `sid-label-range`, `asla`, `te-metric` and the like) that a filter can search. Next to a router of the lab:
+LSAs are nested fields; each SR TLV, link attribute and flex-algo TLV has a `key`
+(`prefix-sid`, `adj-sid`, `sid-label-range`, `asla`, `te-metric`, `flex-algo-definition`,
+`fapm` and the like) that a filter can search. Next to a router of the lab:
 
     docker run --rm --network container:ospfv2-frr-1 --cap-add NET_RAW --cap-add NET_ADMIN \
       ospfv2 capture -c 5

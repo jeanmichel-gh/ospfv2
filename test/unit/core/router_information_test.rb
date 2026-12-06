@@ -38,22 +38,86 @@ class TestCoreRouterInformation < Test::Unit::TestCase
     end
   end
 
+  # The FAD (RFC 9350 section 5.2) and its sub-TLVs (section 7), against
+  # octets worked out from the RFC's figures. Admin groups are numbered
+  # as RFC 7308 section 2.2 numbers them; M is bit 0, 0x80 of the first
+  # octet (7.4).
+  FAD_CASES = [
+    [RI::Fad, { algorithm: 129, priority: 128 }, '00100004' + '81000080'],
+    [RI::Fad, { algorithm: 128, metric_type: 'delay', priority: 200,
+                subs: [{ type: 1, groups: [1] }, { type: 4, flags: %w[M] }, { type: 5, srlgs: [10] }] },
+     '0010001c' + '800100c8' + '0001000400000002' + '0004000480000000' + '000500040000000a'],
+    [RI::Fad, { algorithm: 130, metric_type: 'te', calc_type: 0, priority: 0 }, '00100004' + '82020000'],
+    [RI::FadExcludeAdminGroup, { groups: [0, 32] }, '00010008' + '0000000100000001'],
+    [RI::FadIncludeAnyAdminGroup, { groups: [0, 32] }, '00020008' + '0000000100000001'],
+    [RI::FadIncludeAllAdminGroup, { groups: [5] }, '00030004' + '00000020'],
+    [RI::FadFlags, { flags: %w[M] }, '00040004' + '80000000'],
+    [RI::FadFlags, {}, '00040004' + '00000000'],
+    [RI::FadFlags, { bits: [33] }, '00040008' + '00000000' + '40000000'],
+    [RI::FadExcludeSrlg, { srlgs: [10, 20] }, '00050008' + '0000000a00000014']
+  ].freeze
+
+  def test_each_fad_tlv_four_ways
+    FAD_CASES.each do |klass, fields, hex|
+      a = klass.new(**fields)
+      assert_equal hex, a.to_shex, "#{klass.name} #{fields}"
+      assert_equal [a.encode] * 3, [klass.new(a.to_hash), klass.new([hex].pack('H*')), klass.new(a)].map(&:encode), klass.name
+    end
+  end
+
+  def test_what_a_fad_says
+    f = RI::Fad.new([FAD_CASES[1][2]].pack('H*'))
+    assert_equal [128, 1, 'delay', 0, 200, true], [f.algorithm, f.metric_type, f.metric_name, f.calc_type, f.priority, f.m?]
+    assert_equal [[1], [10]], [f.sub(RI::FadExcludeAdminGroup).groups, f.sub(RI::FadExcludeSrlg).srlgs]
+    assert_nil f.sub(RI::FadIncludeAnyAdminGroup)
+    assert_equal({ type: 16, algorithm: 128, metric_type: 'delay', calc_type: 0, priority: 200,
+                   subs: [{ type: 1, groups: [1] }, { type: 4, flags: ['M'] }, { type: 5, srlgs: [10] }] }, f.to_hash)
+    refute RI::Fad.new(algorithm: 128).m?, 'no flags sub-TLV: every bit 0 (7.4)'
+    assert_equal 'unknown metric 9', RI::Fad.new(algorithm: 128, metric_type: 9).then { "unknown metric #{_1.metric_name}" }
+    assert_equal [0, 33], RI::FadFlags.new(bits: [0, 33]).bits
+    body = RI::Body.new(RI.build(algorithms: [0, 128]).encode + f.encode + RI::Fad.new(algorithm: 129).encode)
+    assert_equal [128, 129], body.fads.map(&:algorithm)
+  end
+
+  # Building never validates, and a wrong one goes back as it came: a FAD
+  # of 2 octets, flags of 1 octet and of 4 with bit 9 (unknown), an SRLG
+  # list of 6 octets, an exclude admin group twice, an unknown sub-TLV.
+  def test_wrong_fads_are_kept
+    [
+      '00100002' + '8000' + '0000',
+      '0010000c' + '80000080' + '00040001' + '80000000',
+      '0010000c' + '80000080' + '00040004' + '00400000',
+      '00100010' + '80000080' + '00050006' + '0000000a0001' + '0000',
+      '00100014' + '80000080' + '0001000400000002' + '0001000400000004',
+      '0010000c' + '80000080' + '00090004' + '01020304'
+    ].each do |hex|
+      t = RI::Fad.new([hex].pack('H*'))
+      assert_equal hex, t.to_shex, hex
+      assert_equal hex, RI::Fad.new(t.to_hash).to_shex, hex
+    end
+    assert_equal({ type: 16, short: '8000' }, RI::Fad.new(['001000028000' + '0000'].pack('H*')).to_hash)
+    assert_equal({ type: 4, flags: ['M'], length: 1 }, RI::FadFlags.new(['0004000180000000'].pack('H*')).to_hash)
+    assert_equal({ type: 4, flags: [], bits: [9] }, RI::FadFlags.new(['0004000400400000'].pack('H*')).to_hash)
+    assert_instance_of Tlv::Unknown, RI::Fad.new(['0010000c800000800009000401020304'].pack('H*')).subs.first
+  end
+
   def test_a_range_keeps_its_sub_tlvs
     r = RI::SidLabelRange.new(size: 100, subs: [{ type: 1, sid: 100 }, { type: 1, sid: 200 }])
     assert_equal [100, 2], [r.first, r.sid_labels]
     assert_equal r, RI::SidLabelRange.new(r.encode)
   end
 
-  # An unknown TLV, RFC 9350's Flexible Algorithm Definition (16) here,
-  # is kept and sent back unchanged (RFC 7770 section 2.3).
+  # An unknown TLV, one of RFC 7770's experimental types (32768) here,
+  # is kept and sent back unchanged (RFC 7770 section 2.3). It was the
+  # FAD (16) until flex-algo's step 3 decoded it.
   def test_an_unknown_tlv_is_kept
-    fad = [16, 4, 128, 0, 0, 0].pack('nnC4')
-    body = RI.build(algorithms: [0]).encode + fad
+    other = [32_768, 4, 128, 0, 0, 0].pack('nnC4')
+    body = RI.build(algorithms: [0]).encode + other
     b = RI::Body.new(body)
     assert_equal body, b.encode
     u = b.tlvs.last
     assert_instance_of Tlv::Unknown, u
-    assert_equal({ type: 16, value: '80000000' }, u.to_hash)
+    assert_equal({ type: 32_768, value: '80000000' }, u.to_hash)
     assert_equal body, RI::Body.new(b.to_hash).encode
     assert_equal body, RI::Body.new(b).encode
   end

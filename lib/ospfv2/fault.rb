@@ -59,7 +59,25 @@ module OSPFv2
        ->(c) { [10, opaque_id(EXT_LINK, 1), Fault.extended_link(c, subs: te_metric(10))] }],
       [:admin_group_mismatch, :admin_group_mismatch,
        'an extended link LSA whose ASLA for X has Admin Group 1 and an EAG of group 2',
-       ->(c) { [10, opaque_id(EXT_LINK, 1), Fault.extended_link(c, subs: asla([tlv(19, [2].pack('N')), tlv(20, [4].pack('N'))]))] }]
+       ->(c) { [10, opaque_id(EXT_LINK, 1), Fault.extended_link(c, subs: asla([tlv(19, [2].pack('N')), tlv(20, [4].pack('N'))]))] }],
+      # The FAD (RFC 9350 sections 5.2, 7): a correct Router Information
+      # LSA, listing algorithm 128, with one FAD TLV more.
+      [:fad_algorithm_range, :fad_algorithm_range, 'a Router Information LSA with a FAD for algorithm 127',
+       ->(c) { [10, opaque_id(RI, 0), Fault.router_information(c, algorithms: [[0, 128]], more: fad(127))] }],
+      [:fad_twice, :fad_twice, 'a Router Information LSA with two FADs for algorithm 128, of priorities 200 and 100',
+       ->(c) { [10, opaque_id(RI, 0), Fault.router_information(c, algorithms: [[0, 128]], more: fad(128) + fad(128, priority: 100))] }],
+      [:fad_subtlv_twice, :fad_subtlv_twice, 'a Router Information LSA whose FAD has two Exclude Admin Group sub-TLVs',
+       ->(c) { [10, opaque_id(RI, 0), Fault.router_information(c, algorithms: [[0, 128]], more: fad(128, subs: (tlv(1, [2].pack('N')) * 2)))] }],
+      [:fad_length, :fad_length, 'a Router Information LSA whose FAD has an Exclude SRLG sub-TLV of 6 octets',
+       ->(c) { [10, opaque_id(RI, 0), Fault.router_information(c, algorithms: [[0, 128]], more: fad(128, subs: tlv(5, [10, 1].pack('Nn'))))] }],
+      # The FAPM (RFC 9350 section 9): on the extended prefix LSA's prefix,
+      # beside its Prefix-SID, as an inter-area route but for the last.
+      [:fapm_algorithm_range, :fapm_algorithm_range, 'an extended prefix LSA with a FAPM for algorithm 0',
+       ->(c) { [10, opaque_id(EXT_PREFIX, 1), Fault.extended_prefix(c, route_type: 3, subs: fapm(0, 10))] }],
+      [:fapm_twice, :fapm_twice, 'an extended prefix LSA with two FAPMs for algorithm 128',
+       ->(c) { [10, opaque_id(EXT_PREFIX, 1), Fault.extended_prefix(c, route_type: 3, subs: fapm(128, 10) + fapm(128, 20))] }],
+      [:fapm_intra_area, :fapm_intra_area, 'an extended prefix LSA with a FAPM on its intra-area /32',
+       ->(c) { [10, opaque_id(EXT_PREFIX, 1), Fault.extended_prefix(c, subs: fapm(128, 10))] }]
     ].freeze
 
     V_FLAG = Validation::V_FLAG
@@ -118,19 +136,28 @@ module OSPFv2
     # A Router Information body: capabilities (RFC 7770 section 2.4),
     # then each SR-Algorithm TLV (8665 section 3.1), the SRGB and the
     # SRLB. A correct one with no options.
-    def router_information(c, algorithms: [[0]], srgb: c[:srgb], srlb: c[:srlb], srgb_subs: 1)
+    # +more+, octets of TLVs, goes last.
+    def router_information(c, algorithms: [[0]], srgb: c[:srgb], srlb: c[:srlb], srgb_subs: 1, more: '')
       tlv(1, [0].pack('N')) + algorithms.map { tlv(8, _1.pack('C*')) }.join + range(9, srgb, subs: srgb_subs) +
-        range(14, srlb)
+        range(14, srlb) + more.b
     end
 
+    # A FAD TLV (RFC 9350 section 5.2): the IGP metric, calculation type
+    # 0, then +subs+.
+    def fad(algorithm, priority: 200, subs: '') = tlv(16, [algorithm, 0, 0, priority].pack('C4') + subs.b)
+
+    # A FAPM (RFC 9350 section 9): no flags.
+    def fapm(algorithm, metric) = tlv(3, [algorithm, 0, 0, metric].pack('CCnN'))
+
     # An extended prefix body (RFC 7684 section 2.1): the router ID's /32,
-    # intra-area, N set, with a Prefix-SID (RFC 8665 section 5) of
-    # +flags+. +overrun+ octets more in the sub-TLV's length than it has.
-    def extended_prefix(c, flags: 0, overrun: 0, sids: 1)
+    # intra-area by default, N set, with a Prefix-SID (RFC 8665 section 5)
+    # of +flags+, then +subs+. +overrun+ octets more in the sub-TLV's
+    # length than it has.
+    def extended_prefix(c, flags: 0, overrun: 0, sids: 1, route_type: 1, subs: '')
       sid = flags.anybits?(V_FLAG) && flags.anybits?(L_FLAG) ? three(c[:index]) : [c[:index]].pack('N')
       value = [flags, 0, 0, 0].pack('C4') + sid
       sub = ([2, value.bytesize + overrun].pack('nn') + value) * sids
-      tlv(1, [1, 32, 0, N_FLAG].pack('C4') + [Core::Addr.to_i(c[:router_id])].pack('N') + sub)
+      tlv(1, [route_type, 32, 0, N_FLAG].pack('C4') + [Core::Addr.to_i(c[:router_id])].pack('N') + sub + subs.b)
     end
 
     # An extended link body (RFC 7684 section 3.1): a point-to-point link
