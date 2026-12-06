@@ -152,3 +152,5 @@ module OSPFv2
     def te_metric(metric) = tlv(22, [metric].pack('N'))
   end
 end
+
+require_relative 'fault/ti_lfa'
