@@ -2,7 +2,8 @@
 
 Status: approved by the owner, merged in #85 (2026-12-04). The open
 questions at the end keep their recommended answers until the owner
-changes them. Step 1 is built (#87), 2a (#89), 2b (#91), 2c (#92) and 3, below.
+changes them. Step 1 is built (#87), 2a (#89), 2b (#91), 2c (#92), 3 (#93)
+and 4a, below.
 
 This is step 6 of `docs/design/sr-ospf.md`, left there for "a spec of
 its own", and step 10 of `docs/design/flex-algo.md`, TI-LFA per
@@ -896,7 +897,35 @@ One topic each, in ospfv2 unless said, in this order:
      fallback dropped, the hops to F elsewhere left out; each fails.
 4. **The catalog and the simulator**: `Fault::TI_LFA_TOPOLOGIES`, the
    topology files, the simulator's two Adj-SIDs, `/api/behave` and its
-   three behaviours.
+   three behaviours. In two, as step 2 was:
+   - 4a. The catalog, held to the computation.
+
+     As built:
+     - `lib/ospfv2/fault/ti_lfa.rb`: `Fault::TI_LFA_TOPOLOGIES`,
+       seventeen entries. isis's ten, with `ti_lfa_overload` as OSPF has
+       it: B's router-LSA with every link at 0xFFFF (RFC 6987), so the
+       repair is `costed_out` where isis's is `no_path`. Then OSPF's
+       `ti_lfa_lan_link`, `ti_lfa_lan_node`, `ti_lfa_lan_adj_sid`,
+       `ti_lfa_parallel_links`, `ti_lfa_two_adj_sids`,
+       `ti_lfa_costed_out`, and `ti_lfa_parallel_ecmp`, the parallel
+       links' other half.
+     - `Fault.ti_lfa_area` builds an entry as its routers would flood
+       it: router-LSAs, network-LSAs, and the extended links' Adj-SIDs in
+       `Instance#extended_links`' shape, B-set ones included. Systems
+       are numbered as isis's: router ID 10.255.0.N, index N, SRGB 16000
+       + 1000 N.
+     - `test/unit/fault_ti_lfa_test.rb` reads each back as ospfd reads
+       an area (`Graph.from_area`, `read_adj_sids`) and holds TI-LFA at
+       the PLR to the entry. Sabotaged, each failed its entry: the B flag
+       ignored, the broadcast rule dropped, `costed_out` off, a one-way
+       link reported both ways.
+     - `ti_lfa_inter_area`, `ti_lfa_external` and `ti_lfa_virtual_link`
+       are reasons of a route, not of the graph: they come with 4b, where
+       the simulator floods them to a real ospfd.
+   - 4b. The simulator: what the topology files need that it lacks
+     (networks, parallel and one-way links, MaxLinkMetric, a second
+     Adj-SID), `/api/fault` loading an entry, `/api/behave` and its three
+     behaviours, and the three route entries.
 5. **FRR**: the topologies in network namespaces against FRR 10.2.1
    and 10.7.1, as bystander and as point-to-point PLR, their tables
    recorded; the packets at the PLR.
