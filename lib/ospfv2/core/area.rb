@@ -237,8 +237,12 @@ module OSPFv2
         if iface.p2p?
           iface.full_neighbors.to_h { |n| [[1, n.router_id, iface.address], [[:adj, n]]] }
         elsif transit?(iface)
-          full = iface.full_neighbors
-          subs = full.map { |n| [n.address == iface.dr ? :adj : :lan, n] }
+          # The Adj-SID to the DR, Full while the transit link stands; a
+          # LAN Adj-SID to each other neighbor at 2-Way or above, DROthers
+          # included, which "maintain 2-Way adjacency state with each other
+          # and are directly reachable" (RFC 8665 section 7.4.2).
+          seen = iface.neighbors.each_value.select { _1.at_least?(:two_way) }
+          subs = seen.map { |n| [n.address == iface.dr ? :adj : :lan, n] }
           { [2, iface.dr, iface.address] => subs.sort_by { _1[0] == :adj ? 0 : 1 } }
         else
           {}
