@@ -995,7 +995,49 @@ One topic each, in ospfv2 unless said, in this order:
        never stopped.
 5. **FRR**: the topologies in network namespaces against FRR 10.2.1
    and 10.7.1, as bystander and as point-to-point PLR, their tables
-   recorded; the packets at the PLR.
+   recorded; the packets at the PLR. In three, as step 4 was:
+   - 5a. The namespace lab, ospfd at every system and as the PLR, held
+     to the RFC.
+
+     As built:
+     - `test/support/ti_lfa_lab.rb`, `TiLfaLab`: a namespace per system
+       of an entry, a veth pair per point-to-point link, a bridge in a
+       namespace of its own per network, and the core in each through
+       `test/support/core_runner.rb`, numbered and addressed as
+       `Fault.ti_lfa_area` does. A network's DR has priority 1 and its
+       other members 0. A `max_metric` router has every interface at
+       65535, which gives the router-LSA RFC 6987 asks: ospfd has no
+       max-metric statement. Hellos every second, dead after 10, so
+       ti_lfa_too_deep's 34 routers keep their adjacencies.
+     - `core_runner.rb` takes `ti_lfa` and writes each route's backup.
+     - `test/integration/frr_ti_lfa_test.rb`: each entry waits until every
+       adjacency is full and the PLR has a route to every loopback, then
+       reads the PLR's backup twice, 3 s apart. The labels are read back
+       as the routers forward them, as isis's test does: a label in a
+       router's SRGB is a Node-SID, one of its Adj-SIDs an Adj-SID. The
+       core is held to the entry, with 7.1's last label. ti_lfa_too_deep
+       takes node protection's link fallback, through A0. In CI's
+       `interop-frr` job.
+     - Not on real routers: `ti_lfa_one_way`, since two routers report a
+       link both ways or neither; `ti_lfa_two_adj_sids`, since ospfd sends
+       one Adj-SID per adjacency (5b, with FRR as B).
+     - **Found: `ti_lfa_lan_adj_sid` is `no_sid` on real ospfd routers.**
+       B and D are both DROthers on M, so they stay 2-Way (RFC 2328
+       10.4), and ospfd sends LAN Adj-SIDs to Full neighbors only
+       (sr-ospf.md, "As built, pull request 4"). RFC 8665 7.4.2: DROthers
+       "maintain 2-Way adjacency state with each other", and a router
+       "MAY also advertise a LAN Adjacency SID for other neighbors (e.g.,
+       Backup Designated Router, DR-OTHER, etc.)". The entry assumes B
+       does. Measured 2026-12-06: B's Adj-SIDs go to A and to C, the DR.
+       The test holds the core to `no_sid` until the owner decides
+       whether ospfd sends LAN Adj-SIDs to 2-Way neighbors (question 12).
+     - Sabotaged, each failed: the labels reversed; node protection
+       configured as link.
+   - 5b. FRR as point-to-point PLR and as a bystander, its answers
+     recorded. The namespaces run the host's FRR: 10.5.1 here and in
+     CI's `interop-frr` job, as isis's test records. 10.2.1 and 10.7.1
+     are the labs' images, measured in the lab, step 6.
+   - 5c. The packets at the PLR.
 6. **The lab** `ospf-tilfa`, `test/lab/ti_lfa_test.sh`, CI's job.
 
 Then routescope's spec and its pull requests.
@@ -1073,3 +1115,10 @@ Each with the recommended answer.
     the owner wants one.
 11. **Per algorithm in this spec**, as step 8 after flex-algo's step 5?
     *Recommended: yes*, as flex-algo.md's question 7 answered.
+12. **LAN Adj-SIDs to 2-Way neighbors** (found in step 5a). Should ospfd
+    also send a LAN Adj-SID to each 2-Way neighbor on a network, the
+    other DROthers, as RFC 8665 7.4.2 allows? Without one, a repair
+    that must cross a network between two DROthers has no label, and
+    `ti_lfa_lan_adj_sid` is `no_sid` on real routers. *Recommended:
+    yes*, in its own pull request, since it changes what sr-ospf.md
+    built. Whether FRR sends them is measured in 5b.
