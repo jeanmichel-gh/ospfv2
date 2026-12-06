@@ -3,6 +3,7 @@
 require_relative '../core/addr'
 require_relative '../core/lsa'
 require_relative '../core/extended'
+require_relative '../core/router_information'
 
 module OSPFv2
   module Fault
@@ -119,6 +120,24 @@ module OSPFv2
        { unprotected: :costed_out }]
     ].freeze
 
+    # The first version's reasons of a route, not of the graph
+    # (docs/design/ti-lfa.md, "From repair to route"): the router under
+    # test is the PLR, with TI-LFA on its link to the simulator, and the
+    # route to +prefix+ through it is unprotected for +reason+. Each entry:
+    # [name, description, rfc, a simulator topology file, prefix, expect].
+    TI_LFA_ROUTES = [
+      [:ti_lfa_inter_area, 'a summary-LSA from an ABR behind the simulator: the route is inter-area, left to step 7',
+       'RFC 5286 6.3',
+       { 'routers' => [{ 'name' => 'abr', 'id' => '10.255.1.1', 'summaries' => [{ 'prefix' => '198.51.100.0/24', 'metric' => 10 }] }],
+         'links' => [%w[sim abr]] },
+       '198.51.100.0/24', { unprotected: :inter_area }],
+      [:ti_lfa_external, 'an AS-external-LSA from an ASBR behind the simulator: the route is external, left to step 7',
+       'RFC 5286 6.3',
+       { 'routers' => [{ 'name' => 'asbr', 'id' => '10.255.1.2', 'externals' => [{ 'prefix' => '203.0.113.0/24', 'metric' => 20 }] }],
+         'links' => [%w[sim asbr]] },
+       '203.0.113.0/24', { unprotected: :external }]
+    ].freeze
+
     # Adj-SIDs, as Fault.ti_lfa_area gives them: router N's own labels
     # from ADJ_BASE + 100 N, its kth link's at + k, a LAN Adj-SID to the
     # mth member of a network at + 50 + m, and the B-set one at + 80 + k.
@@ -127,6 +146,12 @@ module OSPFv2
     module_function
 
     def ti_lfa_names = TI_LFA_TOPOLOGIES.map(&:first)
+
+    def ti_lfa_routes
+      TI_LFA_ROUTES.map do |name, description, rfc, file, prefix, expect|
+        { name: name, description: description, rfc: rfc, file: file, prefix: prefix, expect: expect }
+      end
+    end
 
     def ti_lfa_topologies
       TI_LFA_TOPOLOGIES.map do |name, description, rfc, topology, plr, failure, destination, expect|
@@ -215,5 +240,57 @@ module OSPFv2
 
     # Router N's SRGB in every topology: [16000 + 1000 N, 1000].
     def ti_lfa_srgb(n) = [16_000 + (1000 * n), 1000]
+
+    SRLB = [15_000, 1_000].freeze
+
+    # The topology as the LSAs its routers flood (step 4b): each router-LSA
+    # and network-LSA of ti_lfa_area, and each router's Router Information
+    # (its SRGB), its Node-SID on its loopback, and an extended link LSA
+    # per link with its Adj-SIDs. With +attach+, a router ID: +plr+'s
+    # router-LSA has a point-to-point link to it at metric 1, its address
+    # 10.254.0.2, so the area hangs off a simulator whose router-LSA has
+    # the link back (ti_lfa_attach). Every LSA at sequence +seq+.
+    def ti_lfa_lsas(name, attach: nil, seq: 0x8000_0001)
+      area = ti_lfa_area(name)
+      plr = ti_lfa_topology(name)[:plr]
+      systems = ti_lfa_systems(name)
+      out = area[:lsas].map do |l|
+        next Core::Lsa.build(type: l.type, ls_id: l.ls_id, advr: l.advr, seq: seq, body: l.body) if l.type == 2
+
+        _, links = l.router_body
+        links = links.map { { type: _1.type, id: _1.id, data: _1.data, metric: _1.metric } }
+        links << { type: 1, id: attach, data: '10.254.0.2', metric: 1 } if attach && area[:ids][plr][1] == l.advr
+        Core::Lsa.router(advr: l.advr, seq: seq, links: links, options: 0x42)
+      end
+      systems.each_with_index do |n, i|
+        rid = Core::Addr.to_s(area[:ids][n][1])
+        ri = Core::RouterInformation.build(algorithms: [0], srgb: [ti_lfa_srgb(i + 1)], srlb: [SRLB])
+        out << opaque_lsa(rid, RI, 0, ri, seq)
+        sid = Core::ExtendedPrefix::PrefixSid.new(flags: 0, sid: i + 1)
+        pfx = Core::ExtendedPrefix::Prefix.new(route_type: 1, prefix: "#{rid}/32", flags: Core::ExtendedPrefix::N_FLAG,
+                                               subs: [sid])
+        out << opaque_lsa(rid, EXT_PREFIX, 1, Core::ExtendedPrefix::Body.new(tlvs: [pfx]), seq)
+        area[:extended_links][rid][:links].each_with_index do |l, k|
+          subs = l[:adj_sids].map { Core::ExtendedLink::AdjSid.new(flags: _1[:flags], weight: 0, sid: _1[:sid]) } +
+                 l[:lan_adj_sids].map do
+                   Core::ExtendedLink::LanAdjSid.new(flags: _1[:flags], weight: 0, sid: _1[:sid], neighbor: _1[:neighbor])
+                 end
+          link = Core::ExtendedLink::Link.new(link_type: l[:link_type], link_id: l[:link_id], link_data: l[:link_data],
+                                              subs: subs)
+          out << opaque_lsa(rid, EXT_LINK, k + 1, Core::ExtendedLink::Body.new(tlvs: [link]), seq)
+        end
+      end
+      out
+    end
+
+    # The simulator's side of +attach+: its router-LSA's link to the PLR.
+    def ti_lfa_attach(name)
+      area = ti_lfa_area(name)
+      { type: 1, id: Core::Addr.to_s(area[:ids][ti_lfa_topology(name)[:plr]][1]), data: '10.254.0.1', metric: 1 }
+    end
+
+    def opaque_lsa(rid, type, id, body, seq)
+      Core::Lsa.build(type: 10, ls_id: opaque_id(type, id), advr: rid, seq: seq, body: body.encode, options: 0x42)
+    end
   end
 end

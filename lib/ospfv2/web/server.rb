@@ -99,7 +99,12 @@ module OSPFv2
         %w[GET /api/faults] => ->(s, _q, _b) { s.send(:json, 200, s.sim.faults) },
         %w[POST /api/fault] => lambda do |s, _q, b|
           p = s.send(:body, b)
-          raise ArgumentError, "case is required, one of #{OSPFv2::Fault.names.join(', ')}" unless p['case']
+          names = OSPFv2::Fault.names + OSPFv2::Fault.ti_lfa_names
+          raise ArgumentError, "case is required, one of #{names.join(', ')}" unless p['case']
+          # A TI-LFA topology (docs/design/ti-lfa.md, step 4b) is a whole
+          # area behind the simulator, not one LSA.
+          next s.send(:json, 200, s.sim.ti_lfa_topology(p['case'])) if OSPFv2::Fault.ti_lfa_names.include?(p['case'].to_sym)
+
           s.send(:json, 200, s.sim.fault(p['case'], router: p['router']))
         end,
         %w[POST /api/fault/clear] => ->(s, _q, _b) { s.send(:json, 200, s.sim.fault_clear) },

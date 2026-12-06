@@ -2,8 +2,8 @@
 
 Status: approved by the owner, merged in #85 (2026-12-04). The open
 questions at the end keep their recommended answers until the owner
-changes them. Step 1 is built (#87), 2a (#89), 2b (#91), 2c (#92), 3 (#93)
-and 4a, below.
+changes them. Step 1 is built (#87), 2a (#89), 2b (#91), 2c (#92), 3 (#93),
+4a (#94) and 4b, below.
 
 This is step 6 of `docs/design/sr-ospf.md`, left there for "a spec of
 its own", and step 10 of `docs/design/flex-algo.md`, TI-LFA per
@@ -922,10 +922,41 @@ One topic each, in ospfv2 unless said, in this order:
      - `ti_lfa_inter_area`, `ti_lfa_external` and `ti_lfa_virtual_link`
        are reasons of a route, not of the graph: they come with 4b, where
        the simulator floods them to a real ospfd.
-   - 4b. The simulator: what the topology files need that it lacks
-     (networks, parallel and one-way links, MaxLinkMetric, a second
-     Adj-SID), `/api/fault` loading an entry, `/api/behave` and its three
-     behaviours, and the three route entries.
+   - 4b. The simulator: `/api/fault` loading an entry, a second Adj-SID,
+     and the route entries.
+
+     As built:
+     - The simulator's topology files have routers and point-to-point
+       links in the older codec's `LSDB::Link` registry; networks,
+       parallel and one-way links and MaxLinkMetric do not fit it, and
+       rewriting it is `REVIEW.md`'s topic. So the simulator floods an
+       entry as `Fault.ti_lfa_lsas` builds it, in the core's codec, as it
+       floods a fault LSA: router-LSAs, network-LSAs, each router's Router
+       Information (its SRGB), its Node-SID, and its extended links with
+       their Adj-SIDs. The PLR links to the simulator at metric 1, and
+       the simulator's router-LSA links back.
+     - `POST /api/fault` takes a topology's name as `case`
+       (`Simulator#ti_lfa_topology`). A second load flushes only what the
+       new one does not send again and replaces the rest: a flush and a
+       new instance at once, the receiver discards within MinLSArrival
+       (RFC 2328 section 13, 5a). `GET /api/faults` lists the topologies.
+     - `segment_routing: { adj_sids: 2 }` gives each simulated link end a
+       second Adj-SID, B set, before its own, as FRR sends.
+     - `Fault::TI_LFA_ROUTES`, `ti_lfa_inter_area` and `ti_lfa_external`:
+       simulator topology files with a summary-LSA and an
+       AS-external-LSA. The router under test is the PLR, TI-LFA on its
+       link to the simulator, and the route is unprotected for the
+       entry's reason. `ti_lfa_virtual_link` needs a transit area on the
+       router under test; it is left to the FRR step, 5, whose topologies
+       run in network namespaces with real areas.
+     - Tests: `test/integration/ti_lfa_topology_test.rb`, the simulator
+       beside the core in real time: every topology loaded in turn and
+       held, from the core's own database, to its entry; the route
+       entries; the clear. Sabotaged: LAN Adj-SIDs not flooded, and the
+       inter-area check dropped; each failed. `server_test.rb`: the API.
+       `sr_test.rb`: `adj_sids: 2`.
+   - 4c. `/api/behave` and its three behaviours: `flap`, `stale_lsa`,
+     `srgb_change`.
 5. **FRR**: the topologies in network namespaces against FRR 10.2.1
    and 10.7.1, as bystander and as point-to-point PLR, their tables
    recorded; the packets at the PLR.

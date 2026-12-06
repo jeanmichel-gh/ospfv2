@@ -183,6 +183,29 @@ class TestWebServer < Test::Unit::TestCase
     assert_equal [], JSON.parse(get('/api/faults')[2])['sent']
   end
 
+  # A TI-LFA topology (docs/design/ti-lfa.md, step 4b): the whole area,
+  # the simulator linked to its PLR; the next replaces it, flushing only
+  # what it does not send again; clear takes the link out.
+  def test_a_ti_lfa_topology
+    flooded = adjacent
+    row = JSON.parse(post('/api/fault', '{"case":"ti_lfa_pq_node"}')[2])
+    assert_equal ['ti_lfa_pq_node', 'S', 'RFC 9855 5.2', true], row.values_at('case', 'plr', 'rfc', 'sent')
+    lsas = OSPFv2::Fault.ti_lfa_lsas(:ti_lfa_pq_node, attach: '1.1.1.1')
+    assert_equal lsas.size, row['lsas']
+    assert_equal lsas.map(&:body).sort, flooded.grep(Simulator::FaultLsa).map { _1.lsa.body }.sort
+    sim_links = @sim.ls_db.lookup(:router, '1.1.1.1', '1.1.1.1').links
+    assert(sim_links.any? { _1.router_link_type.to_i == 1 && _1.link_id.to_ip == '10.255.0.1' }, 'linked to S')
+    flooded.clear
+    post('/api/fault', '{"case":"ti_lfa_no_path"}')
+    gone = flooded.grep(Simulator::FaultLsa).map(&:lsa).select { _1.age == OSPFv2::MaxAge }
+    assert_equal OSPFv2::Fault.ti_lfa_systems(:ti_lfa_pq_node).size - OSPFv2::Fault.ti_lfa_systems(:ti_lfa_no_path).size,
+                 gone.count { _1.type == 1 }, 'the routers no_path lacks, flushed'
+    topologies = JSON.parse(get('/api/faults')[2])['topologies']
+    assert_equal OSPFv2::Fault.ti_lfa_names.map(&:to_s), topologies.map { _1['name'] }
+    post('/api/fault/clear')
+    refute(@sim.ls_db.lookup(:router, '1.1.1.1', '1.1.1.1').links.any? { _1.router_link_type.to_i == 1 && _1.link_id.to_ip == '10.255.0.1' })
+  end
+
   def test_a_fault_with_no_adjacency_is_not_sent
     assert_equal false, JSON.parse(post('/api/fault', '{"case":"tlv_overrun"}')[2])['sent']
   end
