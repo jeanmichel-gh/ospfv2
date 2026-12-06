@@ -75,7 +75,40 @@ module OSPFv2
         end
       end
 
-      SUB_TLVS = { 2 => PrefixSid }.freeze
+      # The Flexible Algorithm Prefix Metric (RFC 9350 section 9): the
+      # algorithm, flags (E, bit 0: a type 2 external metric), 2 reserved
+      # octets, a 4-octet metric. Length 8. Reserved bits are kept as
+      # they came, in +flags+ and +reserved+.
+      class Fapm < Tlv::Fixed
+        TYPE = 3
+        NAME = 'fapm'
+        SIZE = 8
+        E = 0x80
+        attr_reader :algorithm, :flags, :metric
+
+        def e? = @flags.anybits?(E)
+
+        private
+
+        def attribute_fields
+          h = { algorithm: @algorithm, flags: @flags, metric: @metric }
+          @reserved.zero? ? h : h.merge(reserved: @reserved)
+        end
+
+        def attribute_s = "fapm algorithm #{@algorithm} metric #{@metric}#{e? ? ' E' : ''}"
+
+        def set_attribute(f)
+          @algorithm = Integer(f.fetch(:algorithm))
+          @flags = Integer(f.fetch(:flags, 0))
+          @metric = Integer(f.fetch(:metric))
+          @reserved = Integer(f.fetch(:reserved, 0))
+        end
+
+        def attribute_value = [@algorithm, @flags, @reserved, @metric].pack('CCnN')
+        def decode_attribute(v) = (@algorithm, @flags, @reserved, @metric = v.unpack('CCnN'))
+      end
+
+      SUB_TLVS = { 2 => PrefixSid, 3 => Fapm }.freeze
 
       # The Extended Prefix TLV (RFC 7684 section 2.1).
       class Prefix < Tlv
@@ -84,6 +117,7 @@ module OSPFv2
 
         def prefix_s = "#{Addr.to_s(@prefix)}/#{@prefix_len}"
         def sids = @subs.grep(PrefixSid)
+        def fapms = @subs.grep(Fapm)
         def fields = { route_type: @route_type, prefix: prefix_s, af: @af, flags: @flags, subs: @subs.map(&:to_hash) }
         def to_s = (["prefix #{prefix_s} route-type #{@route_type} flags 0x#{@flags.to_s(16)}"] + @subs.map(&:to_s)).join("\n")
 
@@ -180,30 +214,8 @@ module OSPFv2
 
       # ---- link attributes (RFC 9492 section 6, docs/design/flex-algo.md)
 
-      # A link attribute of a fixed size. A value of another size is kept
-      # whole, as +value+ in hex, and sent back unchanged: building never
-      # validates.
-      class FixedAttribute < Tlv
-        def fields = @raw ? { value: @raw.unpack1('H*') } : attribute_fields
-        def to_s = @raw ? "#{name}, #{@raw.bytesize} octets, not #{self.class::SIZE}" : attribute_s
-        def name = self.class::NAME
-        # A value of the wrong size, kept as it came.
-        def wrong_size? = !@raw.nil?
-
-        private
-
-        def set(f)
-          return @raw = [f[:value]].pack('H*') if f.key?(:value)
-          set_attribute(f)
-        end
-
-        def value = @raw || attribute_value
-
-        def decode(v)
-          return @raw = v unless v.bytesize == self.class::SIZE
-          decode_attribute(v)
-        end
-      end
+      # A link attribute of a fixed size (Tlv::Fixed).
+      class FixedAttribute < Tlv::Fixed; end
 
       # A link attribute that is a list of 32-bit words. Octets past the
       # last whole word are kept as +rest+, in hex.
@@ -233,7 +245,7 @@ module OSPFv2
 
         def srlgs = @words
         def fields = words_fields(srlgs: @words)
-        def to_s = "srlg #{@words.join(' ')}"
+        def to_s = "#{name} #{@words.join(' ')}"
 
         private
 
@@ -364,7 +376,7 @@ module OSPFv2
           words_fields(h)
         end
 
-        def to_s = "extended-admin-group #{groups.join(' ')}"
+        def to_s = "#{name} #{groups.join(' ')}"
 
         private
 

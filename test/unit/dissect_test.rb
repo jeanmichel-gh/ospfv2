@@ -258,6 +258,46 @@ class TestDissect < Test::Unit::TestCase
     assert_equal ['A'], k.find { _1.key == 'link-delay' }.children.find { _1.name == 'flags' }.children.select { _1.show == '1' }.map(&:name)
   end
 
+  # The FAD (RFC 9350 section 5.2) with its five sub-TLVs, a second FAD
+  # with a sub-TLV ospfd does not know, and a FAPM (section 9) beside a
+  # Prefix-SID. Each keyed, every byte owned.
+  def test_fad_and_fapm_nested_with_keys
+    ri = Core::RouterInformation
+    fad = ri::Fad.new(algorithm: 128, metric_type: 'delay', priority: 200, subs: [
+                        ri::FadExcludeAdminGroup.new(groups: [1]), ri::FadIncludeAnyAdminGroup.new(groups: [2, 40]),
+                        ri::FadIncludeAllAdminGroup.new(groups: [3]), ri::FadFlags.new(flags: %w[M]),
+                        ri::FadExcludeSrlg.new(srlgs: [10, 20])
+                      ])
+    other = ri::Fad.new(algorithm: 129, subs: [Core::Tlv::Unknown.new(type: 9, value: '01020304')])
+    body = ri::Body.new(tlvs: [ri::Capabilities.new(bits: 0), fad, other]).encode
+    xp = Core::ExtendedPrefix
+    prefix = xp::Prefix.new(route_type: 3, prefix: '192.0.2.0/24', subs: [
+                              xp::PrefixSid.new(sid: 7, algorithm: 128), xp::Fapm.new(algorithm: 128, flags: xp::Fapm::E, metric: 20)
+                            ])
+    lsas = [Core::Lsa.build(type: 10, ls_id: '4.0.0.0', advr: '2.2.2.2', seq: 1, options: 0x42, body: body),
+            Core::Lsa.build(type: 10, ls_id: '7.0.0.1', advr: '2.2.2.2', seq: 1, options: 0x42,
+                            body: xp::Body.new(tlvs: [prefix]).encode)]
+    d = Dissect.frame(frame(encode(W::LinkStateUpdate.new(lsas: lsas))))
+    assert_equal [], d.errors
+    assert_every_byte_owned(d)
+    k = keyed(d.fields)
+    assert_equal %w[router-information flex-algo-definition exclude-admin-group include-any-admin-group
+                    include-all-admin-group flex-algo-definition-flags exclude-srlg flex-algo-definition
+                    extended-prefix prefix-sid fapm], k.map(&:key)
+    by = ->(key) { k.select { _1.key == key }.map(&:show) }
+    assert_equal ['128 metric delay calc 0 priority 200', '129 metric igp calc 0 priority 0'], by['flex-algo-definition']
+    assert_equal ['groups 1'], by['exclude-admin-group']
+    assert_equal ['groups 2 40'], by['include-any-admin-group']
+    assert_equal ['groups 3'], by['include-all-admin-group']
+    assert_equal ['M'], by['flex-algo-definition-flags']
+    assert_equal ['srlg 10 20'], by['exclude-srlg']
+    assert_equal ['algorithm 128 metric 20 E'], by['fapm']
+    fl = k.find { _1.key == 'flex-algo-definition-flags' }.children.find { _1.name == 'flags' }
+    assert_equal [['M'], 0x80], [fl.children.select { _1.show == '1' }.map(&:name), fl.children.find { _1.name == 'M' }.mask]
+    fapm = k.find { _1.key == 'fapm' }
+    assert_equal ['type', 'length', 'algorithm', 'flags', 'reserved', 'metric'], fapm.children.map(&:name)
+  end
+
   # An unknown opaque type stays hex; a TLV past its LSA's end says so and
   # still leaves no byte without a field.
   def test_opaque_unknown_and_cut

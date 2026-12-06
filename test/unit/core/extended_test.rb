@@ -52,8 +52,17 @@ class TestCoreExtended < Test::Unit::TestCase
      '00010020' + '01000000' + '0aff0002' + '0a000c01' + '000a0010040000001000000000160004' + '00000064']
   ].freeze
 
+  # The FAPM (RFC 9350 section 9): algorithm, flags (E, 0x80), 2
+  # reserved octets, a 4-octet metric.
+  FAPM_CASES = [
+    [XP::Fapm, { algorithm: 128, flags: XP::Fapm::E, metric: 20 }, '00030008' + '80800000' + '00000014'],
+    [XP::Fapm, { algorithm: 129, metric: 0xffff_ffff }, '00030008' + '81000000' + 'ffffffff'],
+    [XP::Prefix, { route_type: 3, prefix: '10.255.0.9/32', subs: [{ type: 3, algorithm: 128, flags: 0x80, metric: 20 }] },
+     '00010014' + '03200000' + '0aff0009' + '000300088080000000000014']
+  ].freeze
+
   def test_each_tlv_four_ways
-    (CASES + ATTRIBUTE_CASES).each do |klass, fields, hex|
+    (CASES + ATTRIBUTE_CASES + FAPM_CASES).each do |klass, fields, hex|
       a = klass.new(**fields)
       assert_equal hex, a.to_shex, klass.name
       assert_equal [a.encode] * 3, [klass.new(a.to_hash), klass.new([hex].pack('H*')), klass.new(a)].map(&:encode), klass.name
@@ -81,6 +90,21 @@ class TestCoreExtended < Test::Unit::TestCase
     l = XL::Link.new(hex.call(11))
     assert_equal [100], l.aslas.map { _1.attribute(XL::TeMetric).metric }
     assert_equal XL::Asla::SUB_TLVS.keys.sort, [11, 12, 13, 19, 20, 22]
+  end
+
+  def test_what_a_fapm_says
+    p = XP::Prefix.new([FAPM_CASES[2][2]].pack('H*'))
+    f = p.fapms.first
+    assert_equal [128, true, 20], [f.algorithm, f.e?, f.metric]
+    refute XP::Fapm.new(algorithm: 128, metric: 1).e?
+    assert_equal [], p.sids
+    # Reserved bits and octets are kept: "ignored at reception" (section 9).
+    odd = XP::Fapm.new(['000300088041abcd00000001'].pack('H*'))
+    assert_equal({ type: 3, algorithm: 128, flags: 0x41, metric: 1, reserved: 0xabcd }, odd.to_hash)
+    assert_equal '000300088041abcd00000001', XP::Fapm.new(odd.to_hash).to_shex
+    short = XP::Fapm.new(['0003000480000000'].pack('H*'))
+    assert_equal [true, { type: 3, value: '80000000' }], [short.wrong_size?, short.to_hash]
+    assert_equal '0003000480000000', XP::Fapm.new(short.to_hash).to_shex
   end
 
   # Building never validates, and a wrong value goes back as it came:
@@ -127,12 +151,12 @@ class TestCoreExtended < Test::Unit::TestCase
                  link.lan_adj_sids.map { [_1.sid, _1.backup?, Addr.to_s(_1.neighbor)] }
   end
 
-  # RFC 9350's Flexible Algorithm Prefix Metric sub-TLV (type 3) is not
-  # read here: it is kept and sent back.
+  # One of RFC 7684's experimental sub-TLV types (32768); it was the
+  # FAPM (3) until flex-algo's step 3 decoded it.
   def test_an_unknown_sub_tlv_is_kept
-    fapm = [3, 8, 128, 0, 0, 0, 10].pack('nnC4N')
+    other = [32_768, 8, 128, 0, 0, 0, 10].pack('nnC4N')
     octets = XP::Body.new(tlvs: [XP::Prefix.new(prefix: '10.255.0.3/32', subs: [])]).encode
-    raw = [1, 8 + fapm.bytesize].pack('nn') + octets.byteslice(4, 8) + fapm
+    raw = [1, 8 + other.bytesize].pack('nn') + octets.byteslice(4, 8) + other
     b = XP::Body.new(raw)
     assert_equal raw, b.encode
     assert_instance_of Tlv::Unknown, b.prefixes.first.subs.first

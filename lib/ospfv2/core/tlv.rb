@@ -115,6 +115,31 @@ module OSPFv2
         def ==(other) = other.is_a?(self.class) && encode == other.encode
       end
 
+      # A TLV of a fixed size, SIZE. A value of another size is kept
+      # whole, as +value+ in hex, and sent back unchanged: building never
+      # validates. A subclass gives NAME and the attribute_* methods.
+      class Fixed < Tlv
+        def fields = @raw ? { value: @raw.unpack1('H*') } : attribute_fields
+        def to_s = @raw ? "#{name}, #{@raw.bytesize} octets, not #{self.class::SIZE}" : attribute_s
+        def name = self.class::NAME
+        # A value of the wrong size, kept as it came.
+        def wrong_size? = !@raw.nil?
+
+        private
+
+        def set(f)
+          return @raw = [f[:value]].pack('H*') if f.key?(:value)
+          set_attribute(f)
+        end
+
+        def value = @raw || attribute_value
+
+        def decode(v)
+          return @raw = v unless v.bytesize == self.class::SIZE
+          decode_attribute(v)
+        end
+      end
+
       # An unknown type: its type and value kept as they came. Its Hash
       # has :type and :value, the value in hex.
       class Unknown < Tlv
