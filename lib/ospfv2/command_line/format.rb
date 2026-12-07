@@ -671,7 +671,8 @@ module OSPFv2
                  elsif b['ecmp'] then row([r['prefix'], 'another primary next hop (ECMP)'], [18, 0])
                  else
                    labels = b['labels'].empty? ? '-' : b['labels'].join(' ')
-                   repair = "#{b['case']}, P #{b['p']}, Q #{b['q']}#{b['fallback'] ? ', fallback' : ''}"
+                   repair = "#{b['case']}, P #{b['p']}, Q #{b['q']}#{b['exit'] ? ", exit #{b['exit']}" : ''}" \
+                            "#{b['fallback'] ? ', fallback' : ''}"
                    row([r['prefix'], b['address'], b['interface'], labels, repair], widths)
                  end
           out << "  path #{b['path'].join(' ')}" if b && b['path']

@@ -539,8 +539,20 @@ several of its routers has no one neighbor to avoid, and takes the link's backup
 
 After each SPF run and label table, each intra-area route whose next hops all leave on a
 protected interface gets a backup: a next hop and the labels, top first, as RFC 9855
-section 7.1 has them. A route with another next hop is ECMP. Inter-area and external
-routes, and routes through a virtual link, are unprotected for now.
+section 7.1 has them. A route with another next hop is ECMP. A route through a virtual
+link is unprotected.
+
+An inter-area or external route is repaired toward its exit in the area: an ABR, the
+ASBR, the ABR with a type 4 for it, or the exit of the route to its forwarding address
+(RFC 5286 section 6.3.1). The exit is the one the network converges to after the failure.
+The labels are the repair's, the exit's Node-SID in Q's SRGB unless Q is the exit, then
+the route's Prefix-SID in the exit's SRGB. An area where RFC 5286 section 6.3 says a
+path can leave and come back leaves these routes unprotected: `virtual_link` (a virtual
+link crosses it), `alternate_abr` (an ABR with no adjacency in the backbone, seen from the
+backbone), `asbr_in_areas` (the ASBR is an ABR, or reached in several areas) and
+`external_in_areas` (the prefix's ASBRs or forwarding addresses are reached in different
+areas). A router sees these cases only as far as its own database shows them; an internal
+router does not see an alternate ABR. `docs/design/ti-lfa-inter-area.md` has the rule.
 
 With routes going into the kernel, each backup goes in beside its route, at the kernel
 metric plus 100 (120 by default), with ospfd's protocol id: one next hop, its labels in
@@ -560,7 +572,7 @@ interfaces every 5 seconds as well. Until carrier is back, `show.interfaces` lis
 interface as pending, "no carrier". This is for every interface, with TI-LFA or not.
 
 `show.routes` gives a covered route `backup` (`address`, `interface`, `labels`, `case`,
-`protects`, `path`, `p`, `q`), or `{ "ecmp": true }`, or `unprotected` with the reason;
+`protects`, `path`, `p`, `q`, and `exit` for an inter-area or external route), or `{ "ecmp": true }`, or `unprotected` with the reason;
 `show.labels` the same on a Prefix-SID's label route. `show.ti_lfa` gives per area the
 trees, the time, each protected interface's counts, and `kernel`: whether the backups go
 into the kernel. `show.fib` gives each backup route as a row with `backup: true`, its

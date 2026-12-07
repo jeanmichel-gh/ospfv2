@@ -1199,7 +1199,7 @@ Later, each after the lab, each its own pull request:
    ASBR or forwarding address, where RFC 5286 section 6.3's cases do
    not touch the area. Needs the two-area lab sr-ospf.md left open.
    Its design: `docs/design/ti-lfa-inter-area.md`, approved
-   2026-12-07.
+   2026-12-07. 7a built: the computation and its catalog.
 8. **Per algorithm**, flex-algo's step 10, after flex-algo's step 5.
 9. **Holding the alternate** (RFC 5286 section 4.1, RFC 8333's local
    convergence delay), if a lab shows a micro-loop, as isis #177's did.

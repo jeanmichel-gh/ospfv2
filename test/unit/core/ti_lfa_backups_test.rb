@@ -143,15 +143,19 @@ class TestCoreTiLfaBackups < Test::Unit::TestCase
     assert_equal [false, []], events(@a, :ti_lfa).last.data.values_at(:enabled, :protecting)
   end
 
-  # External routes wait for step 7 (RFC 5286 section 6.3).
-  def test_an_external_route_is_unprotected
+  # An external route is repaired toward its ASBR, c, in the area (step
+  # 7, docs/design/ti-lfa-inter-area.md). d is the first hop and Q; c's
+  # Node-SID in d's SRGB pins the exit. No Prefix-SID: c routes it as IP.
+  def test_an_external_route_is_repaired_toward_its_asbr
     ring
     @c.externals = [{ prefix: A['198.51.100.0'], prefix_len: 24, metric: 20, type: 2, tag: 0 }]
     settle([@a, @b, @c, @d])
     @a.ti_lfa = { interfaces: { 'eth0' => :link } }
     got = @a.ti_lfa_backups.routes['198.51.100.0/24']
-    assert_equal [false, :external], [got.protected?, got.reason]
-    assert_equal({ external: 1 }, @a.ti_lfa_backups.summaries.first.unprotected)
+    assert_instance_of TiLfa::Backups::Backup, got
+    assert_equal ['eth1', A['10.0.14.2'], [19_003], [:router, A['3.3.3.3']]], [got.interface, got.gateway, got.labels, got.exit]
+    assert_equal [:router, A['4.4.4.4']], got.repair.q
+    assert_equal({}, @a.ti_lfa_backups.summaries.first.unprotected)
   end
 
   # More labels than maximum_labels: too_deep. c's backup is one label.

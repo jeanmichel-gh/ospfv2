@@ -145,7 +145,7 @@ class TestTiLfaTopology < Test::Unit::TestCase
 
   # The route entries (Fault::TI_LFA_ROUTES): the core is the PLR, with
   # TI-LFA on its link to the simulator; the route through it is
-  # unprotected for the entry's reason, before any repair is looked for.
+  # unprotected for the entry's reason.
   Fault.ti_lfa_routes.each do |e|
     define_method(:"test_#{e[:name]}") do
       start(e[:file])

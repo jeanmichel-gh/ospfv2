@@ -300,6 +300,7 @@ module OSPFv2
           name = ->(node) { node_name(r, node) }
           out = { address: Core::Addr.to_s(b.gateway), interface: b.interface, labels: b.labels, case: rep.case.to_s,
                   protects: b.protects.to_s, path: rep.path.map(&name), p: name.(rep.p), q: name.(rep.q) }
+          out[:exit] = name.(b.exit) if b.exit
           out[:fallback] = true if b.fallback
           out[:held] = true if b.held
           { backup: out }

@@ -85,7 +85,9 @@ core/                the router. instance.rb is one router; interface,
 fault.rb             OSPFv2::Fault: opaque, SR and flex-algo LSAs wrong on purpose,
                      one per Validation rule; the simulator floods them.
                      fault/ti_lfa.rb, TI-LFA's topologies, each with
-                     the repair the RFC expects; fault/ti_lfa_packets.rb,
+                     the repair the RFC expects; fault/ti_lfa_areas.rb,
+                     its inter-area and external routes;
+                     fault/ti_lfa_packets.rb,
                      the packets sent at a PLR; fault/flex_algo.rb,
                      flex-algo's, each with the path RFC 9350
                      expects; fault/behaviours.rb,
@@ -196,7 +198,7 @@ others the code cites:
 | 5880 | BFD; its timers are in microseconds | `core/bfd.rb`, through bfd4r |
 | 5882 | BFD clients: 4.1 no waiting, 4.2 AdminDown, 10.1.2 OSPF | `core/bfd.rb` |
 | 5250 | opaque LSAs | `lsa/opaque.rb`, dissector, `core/validation.rb` |
-| 7684, 7770, 8665 | extended LSAs, Router Information, SR | `core/validation.rb`, `fault.rb`, `core/tlv.rb`, `core/router_information.rb`, `core/extended.rb` |
+| 7684, 7770, 8665 | extended LSAs, Router Information, SR | `core/validation.rb`, `fault.rb`, `core/tlv.rb`, `core/router_information.rb`, `core/extended.rb`, `core/area.rb` |
 | 3630 | TE LSAs | `lsa/traffic_engineering.rb`, `lsa/tlv/` |
 | 9492, 7471, 7308, 4203 | link attributes per application (ASLA), delay, extended admin groups, SRLG; with 3630's admin group and TE metric | `core/extended.rb`, `core/opaque_detail.rb`, `dissect.rb` |
 | 9350 | flex-algo: the FAD and its sub-TLVs, the FAPM, their findings, the selection, the calculation and labels | `core/router_information.rb`, `core/extended.rb`, `core/validation.rb`, `core/flex_algo.rb`, `core/spf.rb`, `core/sr_labels.rb`, `fault.rb`, `fault/flex_algo.rb`, `dissect.rb` |
@@ -545,8 +547,8 @@ fixed in `docs/design/ti-lfa-held-backups.md`: a route still out of an
 interface that lost carrier keeps its backup until SPF moves it,
 through RFC 8405's long delay. Steps 7 to 9 are
 next, each its own pull request: inter-area and external routes (designed
-in `docs/design/ti-lfa-inter-area.md`, approved), per algorithm,
-holding the alternate. It ports isisd's graph and computation, reads
+in `docs/design/ti-lfa-inter-area.md`, approved; 7a, the computation, in
+its pull request), per algorithm, holding the alternate. It ports isisd's graph and computation, reads
 OSPF's areas, network vertices and extended link Adj-SIDs, and installs
 IP backups in the kernel as isisd does. It holds flex-algo's step 10,
 TI-LFA per algorithm. FRR 10.7.1's ospfd, measured there, gives repair

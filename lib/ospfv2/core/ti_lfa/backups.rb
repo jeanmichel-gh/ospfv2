@@ -44,19 +44,27 @@ module OSPFv2
       #   advertises the prefix. A route without one has the repair's labels
       #   alone and goes on from Q as IP.
       #
-      # OSPF's own reasons (docs/design/ti-lfa.md): :inter_area and
-      # :external, which the first version leaves to step 7 (RFC 5286
-      # section 6.3); :virtual_link, a route whose next hop is in another
-      # area than its own, so through a virtual link, which is not in the
-      # transit area's graph (6.3 a). And :no_label, a label no SRGB gives,
-      # and :too_deep at maximum_labels.
+      # An inter-area or external route is repaired toward its exit in the
+      # area, E: an ABR, an ASBR, or the exit of the route to its forwarding
+      # address (docs/design/ti-lfa-inter-area.md, step 7). Its labels are
+      # the repair's, E's Node-SID in Q's SRGB unless Q is E, and the
+      # route's Prefix-SID in E's SRGB.
+      #
+      # OSPF's own reasons (docs/design/ti-lfa.md): :virtual_link, a route
+      # whose next hop is in another area than its own, so through a
+      # virtual link, which is not in the transit area's graph (RFC 5286
+      # section 6.3 a), or an inter-area or external route in an area a
+      # virtual link crosses; :alternate_abr, :asbr_in_areas and
+      # :external_in_areas, 6.3 b to d. And :no_label, a label no SRGB
+      # gives, and :too_deep at maximum_labels.
       class Backups
         # A route's backup: the interface and the next hop's address it
         # leaves by, the labels top first, and the repair. +fallback+ is
         # for node protection's link fallback, step 3. +held+: kept from
         # the last computation while the route still goes out an interface
-        # that is gone (docs/design/ti-lfa-held-backups.md).
-        Backup = Struct.new(:interface, :gateway, :labels, :repair, :fallback, :held) do
+        # that is gone (docs/design/ti-lfa-held-backups.md). +exit+: an
+        # inter-area or external route's exit, E, as a graph node.
+        Backup = Struct.new(:interface, :gateway, :labels, :repair, :fallback, :held, :exit) do
           def protected? = true
 
           # :link or :node, what it protects against.
@@ -113,7 +121,7 @@ module OSPFv2
           ifaces.group_by { |i, _| i.area.id }.sort.each do |aid, list|
             started = @i.loop.clock.now
             graph = Graph.from_instance(@i, aid)
-            ti = TiLfa.new(graph, root: @me, max_depth: @maximum_labels)
+            ti = @ti = TiLfa.new(graph, root: @me, max_depth: @maximum_labels)
             list.sort_by { |i, _| i.name }.each { |i, mode| protect(graph, ti, aid, i, mode) }
             @areas[aid] = Run.new(graph.trees, @i.loop.clock.now - started)
           end
@@ -272,12 +280,8 @@ module OSPFv2
         # +cut+: the route's next hops the failure takes.
         def backup_of(graph, aid, route, cut, found, failure)
           return Ecmp.new(failure) if cut.size < route.next_hops.size
-
-          case route.path_type
-          when :inter then return Unprotected.new(:inter_area, failure)
-          when :ext1, :ext2 then return Unprotected.new(:external, failure)
-          end
-          return Unprotected.new(:virtual_link, failure) if route.area != aid
+          return Unprotected.new(:virtual_link, failure) if route.area && route.area != aid
+          return exit_backup(graph, aid, route, found, failure) if route.path_type != :intra
 
           case (r = found[[:router, route.advr]])
           when TiLfa::Repair then encode(graph, aid, route, r)
@@ -287,8 +291,182 @@ module OSPFv2
           end
         end
 
-        # The repair as a next hop and labels, or Unprotected.
-        def encode(graph, aid, route, rep)
+        # ---- inter-area and external routes, docs/design/ti-lfa-inter-area.md ----
+
+        # The repair toward the route's post-convergence exit, E: the one
+        # with the least distance after the failure plus the cost past it,
+        # the lowest router ID on a tie (RFC 5286 section 6.1's SHOULD).
+        def exit_backup(graph, aid, route, found, failure)
+          reason = area_unsafe(aid) || (route.path_type != :inter && external_unsafe(aid, route))
+          return Unprotected.new(reason, failure) if reason
+
+          post = @ti.post(failure)
+          best = exits(aid, route).filter_map do |node, cost|
+            d = post.dist[node] or next
+            [cost.call(d), node[1], node]
+          end.min
+          return Unprotected.new(:no_path, failure) unless best
+
+          e = best[2]
+          r = found[e]
+          r = @ti.repair(e, failure) unless r.is_a?(TiLfa::Repair) || r.is_a?(TiLfa::Unprotected)
+          r.is_a?(TiLfa::Repair) ? encode(graph, aid, route, r, exit: e) : Unprotected.new(r.reason, failure)
+        end
+
+        # [exit, cost of a distance to it] for each exit of +route+ in +aid+.
+        # The cost is what SPF compares (RFC 2328 16.2, 16.4): for a type 2
+        # external, the external metric first.
+        def exits(aid, route)
+          return summary_exits(aid, route.prefix, route.prefix_len).map { |e, m| [e, ->(d) { [d + m] }] } if route.path_type == :inter
+
+          ext2 = route.path_type == :ext2
+          external_lsas(aid, route).flat_map do |_, metric, fwd, asbr|
+            external_exits(aid, fwd, asbr, route).map do |e, m|
+              [e, ext2 ? ->(d) { [metric, d + m] } : ->(d) { [d + m + metric] }]
+            end
+          end
+        end
+
+        # The ABRs in +aid+ whose type 3 for prefix/len SPF reads, with its
+        # metric (RFC 2328 16.2 steps 1 to 4).
+        def summary_exits(aid, prefix, len)
+          area_lsas(aid).filter_map do |l|
+            next unless l.type == 3 && l.advr != @i.router_id && !l.max_age? && l.body.bytesize >= 8
+
+            mask, metric = l.body.unpack('NN')
+            metric &= LS_INFINITY
+            next unless metric < LS_INFINITY && (l.ls_id & mask) == prefix && mask_len(mask) == len
+            next unless router_flags(aid, l.advr)&.anybits?(B_BIT)
+
+            [[:router, l.advr], metric]
+          end
+        end
+
+        # The exits toward one AS-external or NSSA LSA, with the cost past
+        # each. With a forwarding address, the exits of the route to it
+        # (RFC 5286 section 6.3.1); without, the ASBR in +aid+, or the
+        # ABRs with a type 4 for it.
+        def external_exits(aid, fwd, asbr, route)
+          unless fwd.zero?
+            fa = fa_route(fwd) or return []
+            return [] unless fa.area == aid
+            return summary_exits(aid, fa.prefix, fa.prefix_len) if fa.path_type == :inter
+
+            d = @ti.primary.dist[[:router, fa.advr]] or return []
+            return [[[:router, fa.advr], fa.cost - d]]
+          end
+          return [[[:router, asbr], 0]] if router_flags(aid, asbr)&.anybits?(E_BIT)
+          return [] if route.lsa_type == 7
+
+          area_lsas(aid).filter_map do |l|
+            next unless l.type == 4 && l.ls_id == asbr && l.advr != @i.router_id && !l.max_age? && l.body.bytesize >= 8
+
+            metric = l.body.unpack1('@4N') & LS_INFINITY
+            next unless metric < LS_INFINITY && router_flags(aid, l.advr)&.anybits?(B_BIT)
+
+            [[:router, l.advr], metric]
+          end
+        end
+
+        # The usable LSAs for an external route's prefix, of its type:
+        # [lsa, metric, forwarding address, ASBR] (RFC 2328 16.4 steps 1 to
+        # 3; RFC 3101 2.5 for type 7).
+        def external_lsas(aid, route)
+          db = route.lsa_type == 7 ? area_lsas(route.area) : @i.as_lsdb.live
+          type = route.lsa_type == 7 ? 7 : 5
+          own = @i.interfaces.each_value.to_h { [_1.address, true] }
+          db.filter_map do |l|
+            next unless l.type == type && l.advr != @i.router_id && !l.max_age? && l.body.bytesize >= 16
+
+            mask, m, fwd = l.body.unpack('NNN')
+            metric = m & LS_INFINITY
+            next unless metric < LS_INFINITY && !own[fwd] && (m >> 31 == 1) == (route.path_type == :ext2)
+            next unless (l.ls_id & mask) == route.prefix && mask_len(mask) == route.prefix_len
+
+            [l, metric, fwd, l.advr]
+          end
+        end
+
+        # RFC 5286 section 6.3 a and b, for the whole area, or nil. a: a
+        # router-LSA in +aid+ with the V bit, or a virtual link in the
+        # backbone. b: seen from the backbone, an ABR of +aid+ with no
+        # adjacency in its backbone router-LSA, so no active backbone
+        # connection (RFC 3509 section 2.1); it reads every area's summaries.
+        def area_unsafe(aid)
+          (@unsafe ||= {}).fetch(aid) do
+            @unsafe[aid] = if area_lsas(aid).any? { _1.type == 1 && router_flags(aid, _1.advr)&.anybits?(V_BIT) } ||
+                              (aid.zero? && area_lsas(aid).any? { |l| l.type == 1 && links(l).any? { _1.type == 4 } })
+                             :virtual_link
+                           elsif !aid.zero? && @i.areas[0] && alternate_abr?(aid)
+                             :alternate_abr
+                           end
+          end
+        end
+
+        def alternate_abr?(aid)
+          area_lsas(aid).any? do |l|
+            next false unless l.type == 1 && l.advr != @i.router_id && router_flags(aid, l.advr)&.anybits?(B_BIT)
+
+            bb = area_lsas(0).find { _1.type == 1 && _1.ls_id == l.advr }
+            bb.nil? || links(bb).none? { [1, 2, 4].include?(_1.type) }
+          end
+        end
+
+        # RFC 5286 section 6.3 c and d for an external route, or nil. c: one
+        # of its ASBRs is an ABR in +aid+, or SPF reached it in more than one
+        # area. d: its ASBRs or forwarding addresses are reached in
+        # different areas.
+        def external_unsafe(aid, route)
+          lsas = external_lsas(aid, route)
+          routers = @i.route_table.routers
+          if lsas.any? { |_, _, _, asbr| router_flags(aid, asbr)&.anybits?(B_BIT) || routers.keys.count { _1[0] == asbr } > 1 }
+            return :asbr_in_areas
+          end
+
+          areas = lsas.map do |_, _, fwd, asbr|
+            fwd.zero? ? routers.select { |(id, _), _| id == asbr }.values.min_by(&:cost)&.area : fa_route(fwd)&.area
+          end
+          areas.compact.uniq.size > 1 ? :external_in_areas : nil
+        end
+
+        # The intra-area or inter-area route a forwarding address resolves
+        # to, the longest match (RFC 2328 16.4 step 3).
+        def fa_route(fwd)
+          @i.route_table.routes.values.select { %i[intra inter].include?(_1.path_type) && (fwd & Addr.mask(_1.prefix_len)) == _1.prefix }
+            .max_by(&:prefix_len)
+        end
+
+        def area_lsas(aid) = (@area_lsas ||= {})[aid] ||= (@i.areas[aid]&.lsdb&.live || [])
+
+        # A router-LSA's flags in +aid+: B 1, E 2, V 4. nil when it has none.
+        def router_flags(aid, rid)
+          l = area_lsas(aid).find { _1.type == 1 && _1.ls_id == rid } or return nil
+          l.router_body[0]
+        rescue Lsa::Error
+          nil
+        end
+
+        def links(lsa)
+          lsa.router_links
+        rescue Lsa::Error
+          []
+        end
+
+        def mask_len(mask)
+          Addr.prefix_len(mask)
+        rescue ArgumentError
+          -1
+        end
+
+        B_BIT = 1
+        E_BIT = 2
+        V_BIT = 4
+        LS_INFINITY = Spf::LS_INFINITY
+
+        # The repair as a next hop and labels, or Unprotected. With +exit+,
+        # E's Node-SID in Q's SRGB unless Q is E, then the route's
+        # Prefix-SID in E's SRGB (docs/design/ti-lfa-inter-area.md).
+        def encode(graph, aid, route, rep, exit: nil)
           out = @i.interfaces.each_value.find { _1.address == rep.key && _1.area.id == aid }
           nbr = out&.neighbors&.each_value&.find { _1.router_id == rep.first_hop[1] }
           return Unprotected.new(:no_path, rep.failure) unless nbr
@@ -301,11 +479,19 @@ module OSPFv2
             end
           end
           sid = @i.sr_labels&.sids&.[](route.dest_s)
-          labels << SrLabels.label_at(srgb(aid, rep.q), sid[:index]) if sid && rep.q != [:router, route.advr]
+          if exit
+            unless rep.q == exit
+              index = graph.node_sids[exit] or return Unprotected.new(:no_sid, rep.failure)
+              labels << SrLabels.label_at(srgb(aid, rep.q), index)
+            end
+            labels << SrLabels.label_at(srgb(aid, exit), sid[:index]) if sid
+          elsif sid && rep.q != [:router, route.advr]
+            labels << SrLabels.label_at(srgb(aid, rep.q), sid[:index])
+          end
           return Unprotected.new(:no_label, rep.failure) if labels.any?(&:nil?)
           return Unprotected.new(:too_deep, rep.failure) if labels.size > @maximum_labels
 
-          Backup.new(out.name, nbr.address, labels, rep, false)
+          Backup.new(out.name, nbr.address, labels, rep, false, nil, exit)
         end
 
         # A router's SRGB in +aid+, as the label table read it.

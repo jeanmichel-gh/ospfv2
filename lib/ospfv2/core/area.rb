@@ -204,9 +204,16 @@ module OSPFv2
         @instance.release_adj_labels(self, live_labels)
         @instance.release_link_oids(self, live_links)
         inter = @instance.inter_area_sids(self)
+        loopback = "#{Addr.to_s(me)}/32"
         inter.each do |dest, (index, flags)|
           sid = ExtendedPrefix::PrefixSid.new(flags: flags, sid: index)
-          body = ExtendedPrefix::Body.new(tlvs: [ExtendedPrefix::Prefix.new(route_type: 3, prefix: dest, subs: [sid])])
+          # Our own loopback keeps N, as we set it in its area: RFC 7684
+          # section 2.1, "The flag is preserved when the OSPFv2 Extended
+          # Prefix Opaque LSA is propagated between areas." So an ABR has a
+          # Node-SID in each of its areas, which TI-LFA's repair toward it
+          # needs (docs/design/ti-lfa-inter-area.md).
+          n = dest == loopback ? ExtendedPrefix::N_FLAG : 0
+          body = ExtendedPrefix::Body.new(tlvs: [ExtendedPrefix::Prefix.new(route_type: 3, prefix: dest, flags: n, subs: [sid])])
           ls_id = (ExtendedPrefix::OPAQUE_TYPE << 24) | @instance.prefix_oid(self, dest)
           specs[[10, ls_id, me]] = { type: 10, ls_id: ls_id, body: body.encode }
         end
