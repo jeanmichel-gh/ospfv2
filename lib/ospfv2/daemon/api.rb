@@ -54,6 +54,7 @@ module OSPFv2
         'show.labels' => ->(d, _) { d.views.labels },
         'show.segment_routing' => ->(d, _) { d.views.segment_routing },
         'show.ti_lfa' => ->(d, _) { d.views.ti_lfa },
+        'show.flex_algo' => ->(d, _) { d.views.flex_algo },
         'show.topology' => ->(d, p) { d.views.topology(area: p['area'], scope: p['scope']) },
         'show.spf' => ->(d, p) { d.views.spf((p['count'] || 100).to_i.clamp(1, 100), run: p['run']&.to_i) },
         'show.configuration' => lambda do |d, p|

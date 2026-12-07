@@ -442,6 +442,37 @@ set protocols ospf area 0.0.0.0 interface eth1 srlg 10
   `source-packet-routing`. `config/model.rb` checks it, as it checks the
   SRGB.
 
+**Read for step 4, 2026-12-06.** The owner chose Junos's hierarchy, as
+far as its pages could be read: the definition under `routing-options
+flex-algorithm N definition`, with Junos's `metric-type igp-metric |
+delay-metric | te-metric`, `priority` and `admin-groups exclude |
+include-any | include-all`; participation under `protocols ospf
+source-packet-routing flex-algorithm N`, with `no-participate` and
+`node-segment ipv4-index I`. `definition srlg exclude N` is ospfd's own.
+So the statements are, as built:
+
+```
+set routing-options flex-algorithm 128 definition metric-type delay-metric
+set routing-options flex-algorithm 128 definition priority 200
+set routing-options flex-algorithm 128 definition admin-groups exclude red
+set routing-options flex-algorithm 129 definition admin-groups include-any blue
+set routing-options flex-algorithm 129 definition admin-groups include-all blue
+set routing-options flex-algorithm 129 definition srlg exclude 10
+set protocols ospf source-packet-routing flex-algorithm 128 node-segment ipv4-index 101
+set protocols ospf source-packet-routing flex-algorithm 129
+set protocols ospf source-packet-routing flex-algorithm 130 no-participate
+```
+
+Built in step 4, where it differs from the list above:
+
+- An algorithm is configured for OSPF by `source-packet-routing
+  flex-algorithm N`. A `routing-options flex-algorithm N` with no OSPF
+  entry is a warning, not an error: OSPF does not send it.
+- `priority` defaults to 0, Junos's default, not isisd's 128.
+- The commit refuses an index past the SRGB, an index given to two
+  algorithms, and an admin group name not under `protocols ospf
+  admin-groups`.
+
 A commit can change all of it while ospfd runs, so no `policy.*` method
 is needed (decision 4). isisd needed `policy.flex_algo` and
 `link.attributes` because its configuration is a file.
@@ -508,6 +539,13 @@ an RI LSA changes:
 A FAD from a router that does not take part is still a candidate
 (section 5.3). A router not configured for N ignores every FAD for N:
 `show.flex_algo` lists only configured algorithms.
+
+Built in step 4: selection runs before the label table, after each SPF
+run and each change to the opaque LSAs, and on each commit. A winner
+ospfd cannot use is the finding `fad_unsupported`, in a group of its own,
+`selection`, with no catalog entry: it is about this router's support,
+not about the LSA. It goes in the row's `findings`. FADs a finding
+ignores under the receive policy are not candidates.
 
 ### Participation while ospfd runs
 
@@ -653,6 +691,10 @@ Additive, each in `api.info`:
   `area` in place of `level`. `reason` is `no FAD`, `unsupported
   definition: ...`, `M flag`, or `not configured to participate`;
   without participation, no `winner` or `candidates` (isis's P2).
+  Built in step 4: that is for `not configured to participate`; with no
+  FAD there is no winner and `candidates` is empty, and with an
+  unsupported one the winner and candidates are given, to show why.
+  `routes` and `pruned` come with the calculation, step 5.
   `candidates` lists the winner first. `pruned` answers routescope's
   question I5 for ospfd: the links, and the rule, so routescope need not
   compute them. Colors are bit positions, as isisd gives them.

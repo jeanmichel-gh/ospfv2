@@ -45,12 +45,12 @@ class TestConfigModel < Test::Unit::TestCase
   def test_source_packet_routing
     assert_nil model.sr
     assert_equal({ srgb: [16_000, 8_000], srlb: [15_000, 1_000], index: nil, no_adj_sid: [], explicit_null: false,
-                   link_attributes: {} }, model("#{SPR} srgb start-label 16000").sr, 'the defaults')
+                   link_attributes: {}, flex_algo: {} }, model("#{SPR} srgb start-label 16000").sr, 'the defaults')
     m = model("#{SPR} srgb start-label 17000", "#{SPR} srgb index-range 4000", "#{SPR} srlb start-label 14000",
               "#{SPR} node-segment ipv4-index 3", 'set protocols ospf area 0 interface eth1 no-adjacency-sid',
               'set protocols ospf area 0 interface eth2', "#{SPR} explicit-null")
     assert_equal({ srgb: [17_000, 4_000], srlb: [14_000, 1_000], index: 3, no_adj_sid: ['eth1'], explicit_null: true,
-                   link_attributes: {} }, m.sr)
+                   link_attributes: {}, flex_algo: {} }, m.sr)
   end
 
   # docs/design/flex-algo.md, "Configuration": the interface's link
@@ -65,6 +65,52 @@ class TestConfigModel < Test::Unit::TestCase
     m = model(SPR, "#{i} passive", "#{i} te-metric 7")
     assert_equal({}, m.sr[:link_attributes])
     assert_match(/interface eth1: passive, so te-metric describe no link/, m.warnings.join("\n"))
+  end
+
+  # docs/design/flex-algo.md, "Configuration", in Junos's hierarchy: the
+  # definition under routing-options flex-algorithm (as Junos's OSPF
+  # flex-algo page puts it), taking part and the Node-SID per algorithm
+  # under protocols ospf source-packet-routing flex-algorithm.
+  FA = 'set routing-options flex-algorithm'
+  SFA = "#{SPR} flex-algorithm".freeze
+
+  def test_flex_algorithm
+    m = model(SPR, 'set protocols ospf admin-groups red 1', 'set protocols ospf admin-groups blue 40',
+              "#{SPR} node-segment ipv4-index 1",
+              "#{FA} 128 definition metric-type delay-metric", "#{FA} 128 definition priority 200",
+              "#{FA} 128 definition admin-groups exclude red", "#{FA} 128 definition admin-groups include-any blue",
+              "#{FA} 128 definition admin-groups include-all red", "#{FA} 128 definition admin-groups include-all blue",
+              "#{FA} 128 definition srlg exclude 10", "#{SFA} 128 node-segment ipv4-index 101",
+              "#{FA} 129 definition", "#{SFA} 129",
+              "#{SFA} 130 no-participate")
+    assert_equal({ 128 => { participate: true, index: 101,
+                            definition: { metric_type: 1, priority: 200, exclude_any: [1], include_any: [40],
+                                          include_all: [1, 40], exclude_srlg: [10] } },
+                   129 => { participate: true, index: nil,
+                            definition: { metric_type: 0, priority: 0, exclude_any: [], include_any: [], include_all: [],
+                                          exclude_srlg: [] } },
+                   130 => { participate: false, index: nil, definition: nil } }, m.sr[:flex_algo])
+    assert_equal 2, model(SPR, "#{FA} 128 definition metric-type te-metric", "#{SFA} 128").sr[:flex_algo][128][:definition][:metric_type]
+    m = model(SPR, "#{FA} 140 definition priority 5", "#{SFA} 128")
+    assert_equal [128], m.sr[:flex_algo].keys, 'a definition OSPF does not take part in is not sent'
+    assert_match(/routing-options flex-algorithm 140: protocols ospf source-packet-routing has no flex-algorithm 140, so OSPF does not send it/,
+                 m.warnings.join("\n"))
+  end
+
+  def test_flex_algorithm_refused
+    base = ['set routing-options router-id 1.1.1.1', 'set protocols ospf area 0 interface eth1', SPR]
+    assert_match(/routing-options flex-algorithm 128 definition: admin-group green is not defined under protocols ospf admin-groups/,
+                 errors(*base, "#{FA} 128 definition admin-groups exclude green", "#{SFA} 128").join("\n"))
+    assert_match(/flex-algorithm 128 node-segment ipv4-index 8000 is past the srgb's 8000 labels/,
+                 errors(*base, "#{SFA} 128 node-segment ipv4-index 8000").join("\n"))
+    assert_match(/ipv4-index 5 is given to algorithms 0 and 128; each needs its own/,
+                 errors(*base, "#{SPR} node-segment ipv4-index 5", "#{SFA} 128 node-segment ipv4-index 5").join("\n"))
+    assert_match(/ipv4-index 7 is given to algorithms 128 and 129; each needs its own/,
+                 errors(*base, "#{SFA} 128 node-segment ipv4-index 7", "#{SFA} 129 node-segment ipv4-index 7").join("\n"))
+    t = Tree.new
+    assert_match(/not within range \(128..255\)/, t.load("#{SFA} 127").join)
+    assert_match(/not within range \(128..255\)/, t.load("#{FA} 256 definition").join)
+    assert_match(/not one of: igp-metric, delay-metric, te-metric/, t.load("#{FA} 128 definition metric-type hops").join)
   end
 
   def test_link_attributes_refused

@@ -35,6 +35,7 @@ module OSPFv2
           show ospf events            show ip ospf events
           show ospf statistics        show ip ospf traffic
           show ospf segment-routing   show ip ospf segment-routing
+          show ospf flex-algorithm    show ip ospf flex-algo
           show mpls label             show mpls forwarding-table
           show configuration
           clear ospf neighbor         clear ip ospf process

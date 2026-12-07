@@ -283,14 +283,15 @@ module OSPFv2
       module_function
 
       # The body ospfd sends: no capability bits (it has none of graceful
-      # restart, stub router or TE), then SR's TLVs when given.
-      #   srgb, srlb: [[first label, size], ...]
-      def build(algorithms: nil, srgb: [], srlb: [])
+      # restart, stub router or TE), then SR's TLVs when given, then its
+      # FADs (RFC 9350 section 5.2).
+      #   srgb, srlb: [[first label, size], ...]; fads: [Fad]
+      def build(algorithms: nil, srgb: [], srlb: [], fads: [])
         tlvs = [Capabilities.new(bits: 0)]
         tlvs << SrAlgorithm.new(algorithms: algorithms) if algorithms
         tlvs += srgb.map { |first, size| SidLabelRange.new(first: first, size: size) }
         tlvs += srlb.map { |first, size| Srlb.new(first: first, size: size) }
-        Body.new(tlvs: tlvs)
+        Body.new(tlvs: tlvs + fads)
       end
     end
   end

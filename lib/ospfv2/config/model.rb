@@ -65,7 +65,8 @@ module OSPFv2
         end
         @export = export_policy(data)
         @opaque = data.dig('protocols', 'ospf', 'opaque') == true
-        @sr = segment_routing(data.dig('protocols', 'ospf', 'source-packet-routing'), areas)
+        @sr = segment_routing(data.dig('protocols', 'ospf', 'source-packet-routing'), areas,
+                              data.dig('routing-options', 'flex-algorithm') || {})
         if @sr.nil? && !@link_attributes.empty?
           @errors << "interface #{@link_attributes.keys.join(', ')}: admin-group, delay-metric, te-metric and srlg " \
                      'are sent in extended link LSAs, and need source-packet-routing'
@@ -188,11 +189,12 @@ module OSPFv2
 
       # { srgb: [first, size], srlb: [first, size], index: or nil,
       #   no_adj_sid: [interface names], explicit_null:,
-      #   link_attributes: { interface name => attributes } }, or nil
-      # without the statement.
+      #   link_attributes: { interface name => attributes },
+      #   flex_algo: { algorithm => { participate:, index:, definition: } } },
+      # or nil without the statement.
       # The blocks must fit in the label space, past the reserved labels 0
       # to 15, and not overlap; the index must be inside the SRGB.
-      def segment_routing(c, areas)
+      def segment_routing(c, areas, definitions = {})
         return nil if c.nil?
         block = lambda do |word, default|
           b = c[word] || {}
@@ -211,7 +213,47 @@ module OSPFv2
         end
         no_adj = areas.flat_map { |_, a| (a['interface'] || {}).select { |_, i| i['no-adjacency-sid'] }.keys }
         { srgb: srgb, srlb: srlb, index: index, no_adj_sid: no_adj, explicit_null: c['explicit-null'] == true,
-          link_attributes: @link_attributes.freeze }.freeze
+          link_attributes: @link_attributes.freeze, flex_algo: flex_algo(c['flex-algorithm'] || {}, definitions, srgb, index) }.freeze
+      end
+
+      METRIC_TYPES = { 'igp-metric' => 0, 'delay-metric' => 1, 'te-metric' => 2 }.freeze # RFC 9350 section 5.2
+
+      # docs/design/flex-algo.md, "Configuration": each algorithm OSPF is
+      # configured for, with routing-options' definition of it when there
+      # is one. Indexes inside the SRGB, one per algorithm.
+      def flex_algo(ospf, definitions, srgb, index)
+        (definitions.keys - ospf.keys).each do |n|
+          @warnings << "routing-options flex-algorithm #{n}: protocols ospf source-packet-routing has no flex-algorithm #{n}, " \
+                       'so OSPF does not send it'
+        end
+        used = index ? { index => 0 } : {}
+        ospf.sort.to_h do |n, f|
+          i = f.dig('node-segment', 'ipv4-index')
+          if i && i >= srgb[1]
+            @errors << "source-packet-routing flex-algorithm #{n} node-segment ipv4-index #{i} is past the srgb's #{srgb[1]} labels"
+          elsif i && used.key?(i)
+            @errors << "source-packet-routing: ipv4-index #{i} is given to algorithms #{used[i]} and #{n}; each needs its own"
+          end
+          used[i] ||= n if i
+          d = definitions.dig(n, 'definition')
+          [n, { participate: !f['no-participate'], index: i, definition: d && definition(n, d) }.freeze]
+        end.freeze
+      end
+
+      # A definition as ospfd sends it: colors as bits, by admin-groups.
+      def definition(n, d)
+        groups = lambda do |word|
+          names = (d.dig('admin-groups', word) || {}).keys
+          unknown = names.reject { @admin_groups.key?(_1) }
+          unless unknown.empty?
+            @errors << "routing-options flex-algorithm #{n} definition: admin-group #{unknown.join(', ')} is not defined " \
+                       'under protocols ospf admin-groups'
+          end
+          names.filter_map { @admin_groups[_1] }.uniq.sort
+        end
+        { metric_type: METRIC_TYPES.fetch(d['metric-type'] || 'igp-metric'), priority: d['priority'] || 0,
+          exclude_any: groups.('exclude'), include_any: groups.('include-any'), include_all: groups.('include-all'),
+          exclude_srlg: (d.dig('srlg', 'exclude') || {}).keys.sort }.freeze
       end
 
       MAXIMUM_LABELS = 30 # the most labels Linux pushes; a push of 31 is refused

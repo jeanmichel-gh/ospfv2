@@ -31,6 +31,7 @@ module OSPFv2
         when :segment_routing then segment_routing(data)
         when :labels then labels(data)
         when :ti_lfa then ti_lfa(data)
+        when :flex_algo then style == :ios ? ios_flex_algo(data) : junos_flex_algo(data)
         when :backups then backups(data)
         when :routes
           style == :ios ? ios_routes(data) : junos_routes(data, detail)
@@ -564,6 +565,57 @@ module OSPFv2
             out << format('%-8s %-6s %-11s %-19s %-10s %-15s %s', i.zero? ? r['label'] : '', i.zero? ? r['op'] : '',
                           i.zero? ? r['kind'] : '', i.zero? ? r['fec'] : '', h['interface'] || '-', h['address'] || '-',
                           h['label'] == 3 ? 'pop' : (h['label'] || '-'))
+          end
+        end
+        out.join("\n")
+      end
+
+      # ---- flex-algo ----
+
+      def list_or_dash(a) = a.nil? || a.empty? ? '-' : a.join(' ')
+
+      # "show ospf flex-algorithm": per area and algorithm, whether ospfd
+      # takes part and why not, the winning definition, the candidates.
+      def junos_flex_algo(data)
+        rows = data['algorithms']
+        return 'No flexible algorithm configured' if rows.empty?
+        out = []
+        rows.each do |r|
+          state = r['participating'] ? 'taking part' : "not taking part, #{r['reason']}"
+          out << '' unless out.empty?
+          out << "Flex-algorithm #{r['algorithm']}, area #{r['area']}: #{state}"
+          if (w = r['winner'])
+            out << "  Winner #{w['router_id']}#{w['self'] ? ' (self)' : ''}, #{w['scope']} scope, priority #{w['priority']}, " \
+                   "metric #{w['metric_type']}, calculation #{w['calc_type']}"
+            out << "  Exclude any #{list_or_dash(w['exclude_any'])}; include any #{list_or_dash(w['include_any'])}; " \
+                   "include all #{list_or_dash(w['include_all'])}; exclude SRLG #{list_or_dash(w['exclude_srlg'])}; " \
+                   "flags #{list_or_dash(w['flags'])}"
+            out << "  Candidates #{r['candidates'].map { "#{_1['router_id']} (#{_1['priority']})" }.join(', ')}"
+          end
+          r['findings'].each { |f| out << "  Finding: #{f['subject']}: #{f['detail']}" }
+        end
+        out.join("\n")
+      end
+
+      # "show ip ospf flex-algo": the same, by area.
+      def ios_flex_algo(data)
+        rows = data['algorithms']
+        return 'No flexible algorithm configured' if rows.empty?
+        out = []
+        rows.group_by { _1['area'] }.each do |area, list|
+          out << '' unless out.empty?
+          out << "Area #{area}"
+          list.each do |r|
+            out << " Flex-Algo #{r['algorithm']}: #{r['participating'] ? 'participating' : "not participating (#{r['reason']})"}"
+            if (w = r['winner'])
+              out << "  Winner FAD from #{w['router_id']}#{w['self'] ? ' (this router)' : ''}, priority #{w['priority']}, " \
+                     "metric type #{w['metric_type']}, calculation type #{w['calc_type']}"
+              out << "  Exclude-any #{list_or_dash(w['exclude_any'])}, include-any #{list_or_dash(w['include_any'])}, " \
+                     "include-all #{list_or_dash(w['include_all'])}, exclude SRLG #{list_or_dash(w['exclude_srlg'])}, " \
+                     "flags #{list_or_dash(w['flags'])}"
+              out << "  FADs from #{r['candidates'].map { "#{_1['router_id']} (priority #{_1['priority']})" }.join(', ')}"
+            end
+            r['findings'].each { |f| out << "  Finding: #{f['subject']}: #{f['detail']}" }
           end
         end
         out.join("\n")

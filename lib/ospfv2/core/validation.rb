@@ -34,14 +34,16 @@ module OSPFv2
   #   :ignore_fad    that FAD TLV is left out of selection.
   #   :ignore_fads   every FAD in that router's LSA is left out of selection.
   #   :ignore_fapm   that FAPM is not read.
+  #   :stop_participating  ospfd takes no part in that algorithm in that area.
   module Validation
     POLICIES = %i[rfc strict lenient].freeze
     # :rfc2328 rules are the receive path's checks on packets this spec
     # touches; :opaque, :sr and :flex_algo rules each have an entry in
     # OSPFv2::Fault. :labels rules are found by the label calculation
-    # (Core::SrLabels), across LSAs, so no one LSA of the catalog makes
+    # (Core::SrLabels), and :selection rules by flex-algo selection
+    # (Core::FlexAlgo), across LSAs, so no one LSA of the catalog makes
     # them.
-    GROUPS = %i[rfc2328 opaque sr labels flex_algo].freeze
+    GROUPS = %i[rfc2328 opaque sr labels flex_algo selection].freeze
 
     Rule = Struct.new(:name, :group, :clause, :description, :actions, keyword_init: true)
 
@@ -227,6 +229,16 @@ module OSPFv2
                        'the same for the others',
                description: 'a FAD sub-TLV whose length is not a multiple of 4',
                actions: { rfc: :ignore_fad, strict: :ignore_fad, lenient: :use }),
+
+      # ---- Flex-algo selection (Core::FlexAlgo), on the winning FAD alone
+      # Nothing can be computed with what ospfd does not support.
+      Rule.new(name: :fad_unsupported, group: :selection,
+               clause: 'RFC 9350 section 5.3: "If a node is configured to participate in a particular Flexible ' \
+                       'Algorithm, but there is no valid Flex-Algorithm Definition available for it or the selected ' \
+                       'Flex-Algorithm Definition includes calculation-type, metric-type, constraint, flag, or sub-TLV ' \
+                       'that is not supported by the node, it MUST stop participating in such Flexible Algorithm"',
+               description: 'a winning FAD with a calculation type, metric type, flag or sub-TLV ospfd does not support',
+               actions: always(:stop_participating)),
 
       # ---- The FAPM (RFC 9350 sections 9, 13.1), on the extended prefix LSA
       # No flex-algo has the number, so lenient cannot use it.
