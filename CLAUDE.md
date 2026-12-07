@@ -486,7 +486,7 @@ them. The build order:
 | 3 | Extended prefix and link LSAs (RFC 7684) | Done, #71: codec and reading; origination is step 4's |
 | 4 | SR-MPLS (RFC 8665): SIDs, the label table, label routes by netlink | Done: configuration and origination (#72), `show.database` detail for opaque LSAs (#73), calculation and API (#74), forwarding (#75) |
 | 5 | The simulator sends SR LSAs | Done, #76 |
-| 6 | TI-LFA | Its own spec, `docs/design/ti-lfa.md`, approved (#85); step 1 built (#87), 2a (#89), 2b (#91), 2c (#92), 3 (#93), 4a (#94), 4b (#95), 4c (#96), 5a built |
+| 6 | TI-LFA | Its own spec, `docs/design/ti-lfa.md`, approved (#85); step 1 built (#87), 2a (#89), 2b (#91), 2c (#92), 3 (#93), 4a (#94), 4b (#95), 4c (#96), 5a (#99), 5b built |
 | 8 | The labs: `ospf-sr` (main), `ospf-sr-frr` (interop), `test/lab/sr_test.sh` and CI's `sr` job | Done, #77; the kernel label test in the `sr` job, #79 |
 
 The dissector's RI and extended LSA TLVs, each with its `key`, are #80
@@ -527,12 +527,17 @@ simulator floods a topology through `/api/fault`, and ospfd's database
 gives each entry's repair. Step 4c is built: `/api/behave`, the
 simulator's `flap`, `stale_lsa` and `srgb_change`. Step 5a is built: the
 catalog on real routers in namespaces (`test/support/ti_lfa_lab.rb`),
-ospfd at every node; 5b, FRR as PLR and bystander, is next. It
+ospfd at every node; 5b is built: FRR
+10.5.1 as the PLR and as a bystander, its answers recorded; 5c, the
+packets at the PLR, is next. It
 ports isisd's graph and computation, reads
 OSPF's areas, network vertices and extended link Adj-SIDs, and installs
 IP backups in the kernel as isisd does. It holds flex-algo's step 10,
 TI-LFA per algorithm. FRR 10.7.1's ospfd, measured there, gives repair
 stacks that do not forward and crashes as a PLR on a broadcast link.
+FRR 10.5.1's, measured in 5b, gives such stacks too, and aborts on five
+of the thirteen entries it was PLR for, two of them on point-to-point
+links.
 
 ### Noted for later, from the owner, 2026-11-13
 

@@ -276,6 +276,50 @@ expects before it measures.
 FRR 10.2.1, the version ospfv2's labs pin, was not measured. Step 5
 does.
 
+## FRR 10.5.1, measured
+
+In step 5b, on ospflab, 2026-12-07, in network namespaces
+(`test/support/ti_lfa_lab.rb`): the host's FRR, `ospfd version 10.5.1`,
+as the PLR on each catalog entry whose PLR has only point-to-point
+links, and as B, a bystander, behind an ospfd PLR. ospfd at every other
+system; each system's SRGB its own, as in 5a. `fast-reroute ti-lfa`,
+`node-protection` for a node failure. The answers are recorded in
+`test/integration/frr_ti_lfa_test.rb`, and held there on 10.5.1 only.
+
+**What it shows.** As 10.7.1: the backup is in zebra's route, `show ip
+route PREFIX json`, `backupNexthops` and each primary's `backupIndex`.
+Its own Adj-SIDs are in `show ip ospf database segment-routing
+self-originate json`, two per adjacency, as 10.7.1's; their order in the
+SRLB changes from run to run.
+
+**As the PLR, thirteen entries.**
+
+- Five abort ospfd, each in its TI-LFA code: Figure 1 and Figure 2
+  (signal 11 in `ospf_ti_lfa_generate_p_spaces`), `ti_lfa_too_deep`
+  (`ospf_ti_lfa.c:279: assertion (pc_p_node) failed`),
+  `ti_lfa_parallel_links` (`listgetdata`'s assertion), and
+  `ti_lfa_lan_adj_sid` (`ospf_spf.c:813: assertion (l != NULL)
+  failed`). In that last one the PLR's links are point-to-point: a
+  network elsewhere in the area is enough. All three node-protection
+  entries abort.
+- Three have no backup: `ti_lfa_no_path` and `ti_lfa_costed_out`, as
+  the RFC; `ti_lfa_p_and_q_adjacent`, where the RFC has one.
+- Five have a backup, and none would forward. The first label is the
+  PLR's own Adj-SID toward the first hop (`ti_lfa_neighbor`,
+  `ti_lfa_ecmp`), P's index in P's own SRGB (`ti_lfa_pq_node`,
+  `ti_lfa_overload`, where B is costed out and the RFC has no repair),
+  or the destination's index in its own SRGB (`ti_lfa_parallel_ecmp`).
+  The first hop knows none of them. The last label is the destination's
+  index in the failed neighbor's SRGB. `ti_lfa_ecmp` gets one though
+  another primary next hop is left.
+
+**As a bystander.** FRR as B in `ti_lfa_two_adj_sids`: two Adj-SIDs to
+each neighbor, and ospfd's repair through B forwards as the RFC's. FRR
+as B in `ti_lfa_lan_adj_sid`, a DROther on M: Adj-SIDs to A and to C,
+its DR, and none to D, the other DROther, which it holds at 2-Way. So
+FRR does not send what question 12 added to ospfd, and ospfd's repair
+through it is `no_sid`.
+
 ## The design
 
 ### Built to the conventions
@@ -661,9 +705,9 @@ protocol-conventions part 10 asks when ospfv2 renames them.
   `kernel_backup_test.rb` is the model.
 - **Integration, FRR**, `OSPFV2_FRR=1`: the catalog's topologies on
   real routers, ospfd at every node and ospfd or FRR as the PLR; ospfd
-  held to the RFC, FRR to a recorded table (above, and step 5 on
-  10.2.1). FRR as the PLR on point-to-point topologies only, since it
-  crashes on a broadcast one.
+  held to the RFC, FRR to a recorded table ("FRR 10.5.1, measured").
+  FRR as the PLR where the PLR's links are point-to-point, since it
+  crashes on a broadcast one; its crashes are part of the table.
 - **Lab**: `test/lab/ti_lfa_test.sh` on the lab below.
 - **The fault matrix** joins protocol-conventions item 3's, with the
   SR and flex-algo entries, when ospfv2 generates `docs/fault-matrix.md`;
@@ -1039,6 +1083,36 @@ One topic each, in ospfv2 unless said, in this order:
      recorded. The namespaces run the host's FRR: 10.5.1 here and in
      CI's `interop-frr` job, as isis's test records. 10.2.1 and 10.7.1
      are the labs' images, measured in the lab, step 6.
+
+     As built:
+     - `TiLfaLab.new(prefix, name, frr: [...])` runs FRR's zebra and
+       ospfd on the named systems, with the same addresses, costs,
+       timers, SRGB, SRLB and index as the core, each under a pathspace
+       of its namespace's name. FRR's backup is read from zebra's route,
+       its Adj-SIDs from its SR database. A label no router on the path
+       knows is read as whose it is, `[:unknown, [:adj, PLR, neighbor]]`
+       or `[:unknown, [:index, X, Y]]`, since FRR's SRLB order changes.
+       An FRR PLR whose ospfd stopped reads `{ crashed: true }`.
+     - Each system has an SRLB of its own, 10000 + 100 N, size 100. With
+       one SRLB for all, the PLR's Adj-SID to A was also A's to D, and
+       FRR's repair on `ti_lfa_ecmp` read either way by the order labels
+       were handed out.
+     - FRR's PLR gets `fast-reroute ti-lfa` through vtysh once it holds
+       every system's Prefix-SID. With it in FRR's file, ti_lfa_overload
+       had no backup in one run of seven: FRR computes backups in SPF,
+       and a Prefix-SID that came after the last SPF did not bring one.
+     - `frr_ti_lfa_test.rb`: `test_frr_*`, FRR as the PLR on the thirteen
+       entries whose PLR is point-to-point only, held to the table
+       "FRR 10.5.1, measured" gives; two bystander tests, FRR as B. On
+       another FRR version they are omitted.
+     - FRR's half needs MPLS in the kernel. Without it, in CI's first
+       run, zebra kept the first label of each backup's stack and five
+       entries read short; CI's `interop-frr` job loads `mpls_router`
+       and `mpls_iptunnel` now, as the `sr` job does.
+     - Sabotaged, each failed: FRR's Adj-SIDs not read (the bystander
+       test); a stopped ospfd not seen (Figure 1 never settles).
+     - The host's ospfd runs only with Ubuntu's AppArmor profile for it
+       unloaded (`CLAUDE.md`), as CI's job does.
    - 5c. The packets at the PLR.
 6. **The lab** `ospf-tilfa`, `test/lab/ti_lfa_test.sh`, CI's job.
 
@@ -1123,5 +1197,6 @@ Each with the recommended answer.
     that must cross a network between two DROthers has no label, and
     `ti_lfa_lan_adj_sid` is `no_sid` on real routers. *Recommended:
     yes*, in its own pull request, since it changes what sr-ospf.md
-    built. Whether FRR sends them is measured in 5b. **Answered yes by
+    built. Whether FRR sends them is measured in 5b: FRR 10.5.1 does not.
+    **Answered yes by
     the owner, 2026-12-06**; built in its own pull request.
