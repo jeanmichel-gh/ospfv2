@@ -54,9 +54,10 @@ class TiLfaLab
 
   attr_reader :entry, :systems, :dir
 
-  def initialize(prefix, name, frr: [])
+  def initialize(prefix, name, frr: [], sender: false)
     @prefix = prefix
     @frr = Array(frr).map(&:to_s)
+    @sender = sender
     @name = name.to_sym
     @entry = OSPFv2::Fault.ti_lfa_topology(@name)
     @topology = @entry[:topology]
@@ -143,6 +144,10 @@ class TiLfaLab
         sh "ip -n #{ns(s)} addr add #{f.address} dev #{f.name}"
         sh "ip -n #{ns(s)} link set #{f.name} up"
       end
+    end
+    if @sender
+      link_sender
+      prepare_forwarding
     end
     @systems.each { frr?(_1) ? start_frr(_1) : start_core(_1) }
     self
@@ -306,6 +311,104 @@ class TiLfaLab
     (to = adj_sids(plr)[label]) ? [:adj, plr, to] : label
   end
 
+  # --- The packets at the PLR (step 5c), with sender: true ---
+  #
+  # H, a host behind the PLR, 10.9.0.2 on its link toS to the PLR's toH,
+  # 10.9.0.1, sends the catalog's packets (Fault::TI_LFA_PACKETS). The
+  # PLR's kernel forwards: the core installs its routes, label routes and
+  # backups (core_runner's fib), FRR through zebra.
+
+  def sender_ns = "#{@prefix}-H"
+
+  # Stops and resumes the daemons of +name+ (SIGSTOP, SIGCONT): the core,
+  # or FRR's ospfd and zebra. With the PLR's stopped, its kernel alone
+  # forwards what reaches it.
+  def freeze(name) = daemon_pids(name).each { Process.kill('STOP', _1) }
+
+  def thaw(name)
+    daemon_pids(name).each { Process.kill('CONT', _1) }
+  rescue Errno::ESRCH, Errno::ENOENT
+    nil
+  end
+
+  def daemon_pids(name)
+    return [@pids.fetch(name)] unless frr?(name)
+
+    %w[ospfd zebra].map { File.read("#{frr_run(name)}/#{_1}.pid").to_i }
+  end
+
+  # Takes +to+'s end of its link from +from+ down, so +from+'s end loses
+  # carrier.
+  def far_end_down(from, to) = sh("ip -n #{ns(to)} link set to#{from} down")
+
+  # "ip route get" in +name+'s namespace, its first line.
+  def route_get(name, address) = `ip -n #{ns(name)} route get #{address}`.lines.first.to_s
+
+  # The routes the PLR's kernel holds to the destination, one line each.
+  def plr_kernel_routes = `ip -n #{ns(plr)} route show #{destination_prefix}`.lines.map(&:strip)
+
+  # The PLR's Adj-SID toward +neighbor+, the lowest when there are two.
+  def plr_adj_sid(neighbor)
+    adj_sids(plr).select { |_, to| to == neighbor }.keys.min or raise "no Adj-SID of #{plr} to #{neighbor}"
+  end
+
+  def mac(netns, interface) = JSON.parse(`ip -n #{netns} -j link show #{interface}`).first['address']
+
+  # What +netns+ receives on +interface+ while the block runs, not what it
+  # sends: each frame as [ether_type, payload octets]. The capture starts
+  # first and stops a second after the block.
+  def capture(netns, interface)
+    file = File.join(@dir, "capture-#{netns}-#{interface}.jsonl")
+    pid = Process.spawn('ip', 'netns', 'exec', netns, RbConfig.ruby, "#{ROOT}/test/support/frames.rb", 'capture',
+                        interface, %i[out err] => file)
+    sleep 1.5
+    yield
+    sleep 1
+    Process.kill('TERM', pid)
+    Process.wait(pid)
+    File.readlines(file).filter_map do |l|
+      type, hex = JSON.parse(l)
+      [type, [hex].pack('H*')]
+    rescue JSON::ParserError
+      nil
+    end
+  end
+
+  # Sends +frames+, each [ether_type, payload], from H to the PLR.
+  def send_from_sender(frames)
+    file = File.join(@dir, 'frames.json')
+    File.write(file, JSON.generate(frames.map { |t, octets| [t, octets.unpack1('H*')] }))
+    sh "ip netns exec #{sender_ns} #{RbConfig.ruby} #{ROOT}/test/support/frames.rb send toS #{mac(ns(plr), 'toH')} #{file}"
+  end
+
+  # A captured frame, read as the catalog builds its packets: the entry
+  # its UDP source port names, its labels top first, its IP TTL; or an
+  # ICMP error, its type and code and the entry it quotes. nil for
+  # anything else (OSPF, ARP, IPv6).
+  def self.read_frame(type, payload)
+    labels = []
+    if type == 0x8847
+      loop do
+        word = payload.byteslice(4 * labels.size, 4)&.unpack1('N') or return nil
+        labels << (word >> 12)
+        break if word.anybits?(0x100)
+      end
+      payload = payload.byteslice((4 * labels.size)..)
+    elsif type != 0x0800
+      return nil
+    end
+    ihl = (payload.getbyte(0) & 0xf) * 4
+    body = payload.byteslice(ihl..)
+    case payload.getbyte(9)
+    when 17
+      { packet: OSPFv2::Fault.ti_lfa_packet_named_by(body.unpack1('n')), labels: labels, ttl: payload.getbyte(8) }
+    when 1
+      quoted = body.byteslice(8..)
+      port = quoted.byteslice((quoted.getbyte(0) & 0xf) * 4, 2).unpack1('n')
+      { icmp: body.unpack('CC'), quotes: OSPFv2::Fault.ti_lfa_packet_named_by(port) }
+    end
+  end
+
   # An FRR system's neighbors ('full' for FRR's Full, as the core writes
   # it) and its OSPF routes, in the core's state's keys.
   def frr_state(name)
@@ -402,11 +505,38 @@ class TiLfaLab
     cfg = { router_id: router_id(name), interfaces: ifaces, opaque: true,
             segment_routing: { srgb: [srgb(name), SRGB_SIZE], srlb: [srlb(name), SRLB_SIZE], index: n } }
     cfg[:ti_lfa] = { interfaces: ti_lfa_interfaces } if name == plr
+    cfg[:fib] = true if name == plr && @sender
     file = File.join(@dir, "#{name}.json")
     File.write(file, JSON.generate(cfg))
     @pids[name] = Process.spawn('ip', 'netns', 'exec', ns(name), RbConfig.ruby, "-I#{ROOT}/lib",
                                 "#{ROOT}/test/support/core_runner.rb", file, state_file(name),
                                 %i[out err] => [File.join(@dir, "#{name}.log"), 'a'])
+  end
+
+  def link_sender
+    sh "ip netns add #{sender_ns}"
+    sh "ip link add toH netns #{ns(plr)} type veth peer name toS netns #{sender_ns}"
+    sh "ip -n #{ns(plr)} addr add 10.9.0.1/24 dev toH"
+    sh "ip -n #{sender_ns} addr add 10.9.0.2/24 dev toS"
+    sh "ip -n #{ns(plr)} link set toH up"
+    sh "ip -n #{sender_ns} link set lo up"
+    sh "ip -n #{sender_ns} link set toS up"
+    sh "ip -n #{sender_ns} route add default via 10.9.0.1"
+  end
+
+  # The PLR's kernel, as ospfd's Daemon::System#mpls and #ti_lfa set it,
+  # and FRR's zebra needs it: a label table past every SRGB of the entry,
+  # MPLS input on every interface (H's too), IPv4 forwarding, and routes
+  # through a link that lost carrier passed over.
+  def prepare_forwarding
+    n = ns(plr)
+    sh "ip netns exec #{n} sysctl -qw net.mpls.platform_labels=#{srgb(@systems.last) + SRGB_SIZE}"
+    sh "ip netns exec #{n} sysctl -qw net.ipv4.ip_forward=1"
+    (interfaces(plr).map(&:name) + ['toH']).each do |i|
+      sh "ip netns exec #{n} sysctl -qw net.mpls.conf.#{i}.input=1"
+      sh "ip netns exec #{n} sysctl -qw net.ipv4.conf.#{i}.ignore_routes_with_linkdown=1"
+    end
+    %w[all default].each { sh "ip netns exec #{n} sysctl -qw net.ipv4.conf.#{_1}.ignore_routes_with_linkdown=1" }
   end
 
   def frr_run(name) = "/var/run/frr/#{ns(name)}"
@@ -459,7 +589,9 @@ class TiLfaLab
         next unless File.exist?(f)
 
         begin
-          Process.kill('TERM', File.read(f).to_i)
+          pid = File.read(f).to_i
+          Process.kill('CONT', pid)
+          Process.kill('TERM', pid)
         rescue Errno::ESRCH
           nil
         end
@@ -467,14 +599,16 @@ class TiLfaLab
     end
     sleep 0.3 unless @frr.empty?
     FileUtils.rm_rf(@frr.flat_map { [frr_run(_1), frr_etc(_1)] })
+    # A stopped daemon (freeze) acts on TERM only once continued.
     @pids.each_value do |pid|
+      Process.kill('CONT', pid)
       Process.kill('TERM', pid)
       Process.wait(pid)
     rescue Errno::ESRCH, Errno::ECHILD
       nil
     end
     @pids.clear
-    (@systems.map { ns(_1) } + lans.keys.map { lan_ns(_1) }).each { |n| system("ip netns del #{n} 2>/dev/null") }
+    (@systems.map { ns(_1) } + lans.keys.map { lan_ns(_1) } + [sender_ns]).each { |n| system("ip netns del #{n} 2>/dev/null") }
   end
 
   def sh(cmd)

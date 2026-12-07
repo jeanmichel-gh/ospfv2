@@ -85,7 +85,8 @@ core/                the router. instance.rb is one router; interface,
 fault.rb             OSPFv2::Fault: opaque, SR and flex-algo LSAs wrong on purpose,
                      one per Validation rule; the simulator floods them.
                      fault/ti_lfa.rb, TI-LFA's topologies, each with
-                     the repair the RFC expects; fault/flex_algo.rb,
+                     the repair the RFC expects; fault/ti_lfa_packets.rb,
+                     the packets sent at a PLR; fault/flex_algo.rb,
                      flex-algo's, each with the path RFC 9350
                      expects; fault/behaviours.rb,
                      what the simulator does over time (/api/behave)
@@ -120,7 +121,8 @@ test/unit/           unit tests, roughly by source folder
 test/integration/    two simulators over the in-memory segment, and the
                      FRR interop tests in network namespaces
 test/support/        the FRR namespace harness, ti_lfa_lab.rb (TI-LFA's
-                     catalog in namespaces), netlink probe, and
+                     catalog in namespaces, ospfd or FRR), frames.rb (raw
+                     Ethernet frames sent and captured), netlink probe, and
                      routescope_vocabulary.rb: what routescope reads from ospfd
 test/lab/            the lab tests, in shell: compose, clab, srl, bgp, bfd; pull.sh,
                      the image pulls CI makes, retried; bases.sh, the base
@@ -284,6 +286,7 @@ bundle exec ruby -Ilib -Itest test/unit/core/spf_test.rb   # one file
 sudo -E env "PATH=$PATH" OSPFV2_FRR=1 bundle exec ruby -Ilib -Itest test/integration/frr_interop_test.rb
 sudo -E env "PATH=$PATH" bundle exec ruby -Ilib -Itest test/integration/kernel_backup_test.rb   # a TI-LFA backup taken on carrier loss, and ospfd hearing it; root, mpls_iptunnel
 sudo -E env "PATH=$PATH" OSPFV2_FRR=1 bundle exec ruby -Ilib -Itest test/integration/frr_ti_lfa_test.rb   # TI-LFA's catalog on real routers in namespaces; root, minutes
+sudo -E env "PATH=$PATH" OSPFV2_FRR=1 bundle exec ruby -Ilib -Itest test/integration/kernel_ti_lfa_test.rb   # the packets at the PLR during a repair; root, mpls_iptunnel
 test/lab/lab_test.sh                         # the compose lab end to end; Docker, minutes
 test/lab/bfd_test.sh                         # the BFD interop lab with FRR, and its gate; containerlab
 ```
@@ -488,7 +491,7 @@ them. The build order:
 | 3 | Extended prefix and link LSAs (RFC 7684) | Done, #71: codec and reading; origination is step 4's |
 | 4 | SR-MPLS (RFC 8665): SIDs, the label table, label routes by netlink | Done: configuration and origination (#72), `show.database` detail for opaque LSAs (#73), calculation and API (#74), forwarding (#75) |
 | 5 | The simulator sends SR LSAs | Done, #76 |
-| 6 | TI-LFA | Its own spec, `docs/design/ti-lfa.md`, approved (#85); step 1 built (#87), 2a (#89), 2b (#91), 2c (#92), 3 (#93), 4a (#94), 4b (#95), 4c (#96), 5a (#99), 5b built |
+| 6 | TI-LFA | Its own spec, `docs/design/ti-lfa.md`, approved (#85); step 1 built (#87), 2a (#89), 2b (#91), 2c (#92), 3 (#93), 4a (#94), 4b (#95), 4c (#96), 5a (#99), 5b (#104), 5c built |
 | 8 | The labs: `ospf-sr` (main), `ospf-sr-frr` (interop), `test/lab/sr_test.sh` and CI's `sr` job | Done, #77; the kernel label test in the `sr` job, #79 |
 
 The dissector's RI and extended LSA TLVs, each with its `key`, are #80
@@ -531,8 +534,9 @@ gives each entry's repair. Step 4c is built: `/api/behave`, the
 simulator's `flap`, `stale_lsa` and `srgb_change`. Step 5a is built: the
 catalog on real routers in namespaces (`test/support/ti_lfa_lab.rb`),
 ospfd at every node; 5b is built: FRR
-10.5.1 as the PLR and as a bystander, its answers recorded; 5c, the
-packets at the PLR, is next. It
+10.5.1 as the PLR and as a bystander, its answers recorded. Step 5c is
+built: the packets at the PLR, sent while its daemon is stopped and its
+link loses carrier. Step 6, the lab `ospf-tilfa`, is next. It
 ports isisd's graph and computation, reads
 OSPF's areas, network vertices and extended link Adj-SIDs, and installs
 IP backups in the kernel as isisd does. It holds flex-algo's step 10,
