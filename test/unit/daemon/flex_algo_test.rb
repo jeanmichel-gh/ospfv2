@@ -68,7 +68,14 @@ class TestDaemonFlexAlgo < Test::Unit::TestCase
                    winner: { router_id: '1.1.1.1', self: true, scope: 'area', priority: 200, metric_type: 'delay',
                              calc_type: 0, exclude_any: [1], include_any: [], include_all: [], exclude_srlg: [], flags: [] },
                    candidates: [{ router_id: '1.1.1.1', priority: 200 }, { router_id: '2.2.2.2', priority: 5 }],
-                   findings: [] }, a)
+                   findings: [],
+                   # Step 5: eth1 sends no delay, so the delay metric prunes it
+                   # (RFC 9350 section 13, rule 5). Our own SID has NP clear: no
+                   # label route.
+                   routes: [{ prefix: '1.1.1.1/32', metric: 10, index: 101, label: nil,
+                              next_hops: [{ interface: 'lo', address: nil }] }],
+                   pruned: [{ router_id: '1.1.1.1', link_type: 'p2p', link_id: '2.2.2.2', link_data: '10.0.12.1',
+                              rule: 'no_metric' }] }, a)
     assert_equal [129, false, 'no FAD'], b.values_at(:algorithm, :participating, :reason)
     assert_include Daemon::Api::METHODS.keys, 'show.flex_algo'
     assert_include Daemon::Events::KINDS, 'flex_algo'
@@ -94,6 +101,29 @@ class TestDaemonFlexAlgo < Test::Unit::TestCase
     assert_equal before + 2, ev.().size
   end
 
+  # Step 5: with the IGP metric eth1 is kept, so b's SID for 128 gets a
+  # label route, PHP, algorithm 128 in show.labels and show mpls label.
+  def test_labels_per_algorithm
+    daemon(BASE)
+    refute(@d.views.labels.any? { _1[:algorithm] == 128 }, 'eth1 sends no delay: pruned')
+    assert_empty @d.configure(['set routing-options flex-algorithm 128 definition metric-type igp-metric'])
+    assert @d.commit[:ok]
+    assert @loop.run_until(30) { @d.views.labels.any? { _1[:label] == 16_102 } }
+    row = @d.views.labels.find { _1[:label] == 16_102 }
+    assert_equal [128, '2.2.2.2/32', 'php'], row.values_at(:algorithm, :fec, :op)
+    assert_equal 0, @d.views.labels.find { _1[:label] == 16_002 }[:algorithm]
+    assert_equal [{ prefix: '2.2.2.2/32', index: 102, label: 16_102 }],
+                 rows.first[:routes].select { _1[:prefix] == '2.2.2.2/32' }.map { _1.slice(:prefix, :index, :label) }
+    sh = CommandLine::Shell.new(CommandLine::LocalClient.new(Daemon::Api.new(@d, path: '/unused')))
+    out = sh.execute('show mpls label')
+    assert_match(/^Label +Op +Kind +Algo +FEC/, out)
+    assert_match(/^16102 +php +prefix_sid +128 +2\.2\.2\.2\/32 +eth1 /, out)
+    fa = sh.execute('show ospf flex-algorithm')
+    assert_match(%r{^  Route 2\.2\.2\.2/32 metric 20, index 102, label 16102, via 10\.0\.12\.2 eth1$}, fa)
+    assert_match(%r{^  Route 2\.2\.2\.2/32 metric 20, index 102, label 16102, via 10\.0\.12\.2 eth1$},
+                 sh.execute('show ip ospf flex-algo'))
+  end
+
   def test_ospf_cli_forms
     daemon(BASE)
     sh = CommandLine::Shell.new(CommandLine::LocalClient.new(Daemon::Api.new(@d, path: '/unused')))
@@ -103,6 +133,7 @@ class TestDaemonFlexAlgo < Test::Unit::TestCase
     assert_match(/^  Exclude any 1; include any -; include all -; exclude SRLG -; flags -$/, out)
     assert_match(/^  Candidates 1\.1\.1\.1 \(200\), 2\.2\.2\.2 \(5\)$/, out)
     assert_match(/^Flex-algorithm 129, area 0\.0\.0\.0: not taking part, no FAD$/, out)
+    assert_match(/^  Pruned 1\.1\.1\.1 p2p link 2\.2\.2\.2 data 10\.0\.12\.1: no_metric$/, out)
     ios = sh.execute('show ip ospf flex-algo')
     assert_match(/^Area 0\.0\.0\.0$/, ios)
     assert_match(/^ Flex-Algo 128: participating$/, ios)

@@ -99,6 +99,8 @@ module OSPFv2
         @ti_lfa_routes = nil # what of the backups the FIB installs, to tell a change
         @sr_found = []     # findings already announced (sr_finding)
         @flex_algo = {}    # area id => { algorithm => row } (FlexAlgo), the last selection
+        @flex_definitions = {} # area id => { algorithm => winning Fad }, those ospfd takes part in
+        @flex_trees = {}   # [area id, algorithm] => Spf::FlexTable
         @labels_pending = false
         @loop = loop
         @random = random
@@ -334,9 +336,11 @@ module OSPFv2
       def compute_labels(notify: true)
         @labels_pending = false
         update_flex_algo
+        compute_flex_trees
         old = @sr_labels&.sids
         before = @sr_labels && [@sr_labels.entries, @sr_labels.out_labels]
         @sr_labels = @sr && @opaque ? SrLabels.new(self).build : nil
+        flex_routes
         after = @sr_labels && [@sr_labels.entries, @sr_labels.out_labels]
         backups = compute_backups
         @route_listeners.each { |l| l.call(Spf::Diff.new([], [], [])) } if notify && (before != after || backups)
@@ -463,9 +467,13 @@ module OSPFv2
       def update_flex_algo
         cfg = @sr && @opaque ? (@sr[:flex_algo] || {}) : {}
         as = @as_lsdb.live.select { _1.type == 11 && (_1.ls_id >> 24) == RouterInformation::OPAQUE_TYPE && reachable?(_1.advr) }
+        @flex_definitions = {}
         now = @areas.to_h do |id, a|
           ris = a.lsdb.live.select { _1.type == 10 && (_1.ls_id >> 24) == RouterInformation::OPAQUE_TYPE }
-          [id, FlexAlgo.new(area: id, config: cfg, lsas: ris + as, me: @router_id, policy: @receive_policy).rows]
+          fa = FlexAlgo.new(area: id, config: cfg, lsas: ris + as, me: @router_id, policy: @receive_policy)
+          rows = fa.rows
+          @flex_definitions[id] = fa.definitions
+          [id, rows]
         end
         now.each do |id, rows|
           old = @flex_algo[id] || {}
@@ -474,6 +482,53 @@ module OSPFv2
           @areas[id].schedule_origination if @running && part.(old) != part.(rows)
         end
         @flex_algo = now
+      end
+
+      # Each algorithm's tree, in each area where ospfd takes part
+      # (docs/design/flex-algo.md, "Calculation"; RFC 9350 section 13):
+      # { [area id, N] => Spf::FlexTable }. The routers taking part are
+      # those whose SR-Algorithm lists N, as router_information reads it
+      # under the receive policy; the links' attributes, link_attributes'.
+      attr_reader :flex_trees
+
+      def compute_flex_trees
+        @flex_trees = {}
+        return unless @running
+        spf = nil
+        @flex_definitions.each do |id, defs|
+          next if defs.empty?
+          spf ||= spf_areas.to_h { [_1.id, _1] }
+          area = spf[id] or next
+          ri = router_information(id)
+          attributes = link_attributes(id).to_h { |rid, r| [Addr.to_i(rid), r[:links]] }
+          defs.sort.each do |n, fad|
+            participants = ri.each_value.select { _1[:algorithms]&.include?(n) }.map { Addr.to_i(_1[:router_id]) }
+            algorithm = FlexAlgo.algorithm(n, fad, participants: participants, attributes: attributes)
+            @flex_trees[[id, n]] = Spf.flex(router_id: @router_id, area: area, algorithm: algorithm, max_paths: @max_paths)
+          end
+        end
+      end
+
+      # show.flex_algo's routes and pruned links, on each row: the
+      # prefixes with a Prefix-SID for N and a path in N's tree, with
+      # their in-label; and the links N's rules pruned.
+      def flex_routes
+        @flex_algo.each do |id, rows|
+          rows.each do |n, row|
+            t = @flex_trees[[id, n]]
+            sids = @sr_labels&.flex_sids || {}
+            routes = (t&.routes || {}).values.sort_by { [_1.prefix, _1.prefix_len] }.filter_map do |r|
+              s = sids[[n, r.dest_s]] or next
+              { prefix: r.dest_s, metric: r.cost, index: s[:index], label: s[:label],
+                next_hops: r.next_hops.map { { interface: _1.interface, address: _1.gateway && Addr.to_s(_1.gateway) } } }
+            end
+            pruned = (t&.pruned || []).map do |rid, l, rule|
+              { router_id: Addr.to_s(rid), link_type: Lsa::LINK_TYPES.fetch(l.type, l.type).to_s,
+                link_id: Addr.to_s(l.id), link_data: Addr.to_s(l.data), rule: rule.to_s }
+            end
+            row.merge!(routes: routes, pruned: pruned)
+          end
+        end
       end
 
       def reachable?(advr) = advr == @router_id || @route_table.reached.each_value.any? { _1[:routers]&.include?(advr) }

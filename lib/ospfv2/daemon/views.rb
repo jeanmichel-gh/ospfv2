@@ -217,7 +217,7 @@ module OSPFv2
           t = r&.sr_labels or next []
           backups = r.ti_lfa_backups&.labels || {}
           t.entries.values.sort_by(&:label).map do |e|
-            row = { label: e.label, kind: e.kind.to_s, fec: e.fec, op: e.op.to_s,
+            row = { label: e.label, kind: e.kind.to_s, fec: e.fec, op: e.op.to_s, algorithm: e.algorithm,
                     next_hops: e.next_hops.map { |h| { address: h[:address], interface: h[:interface], label: h[:out_label] } } }
             (b = backups[e.label]) ? row.merge(backup_fields(r, b)) : row
           end

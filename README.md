@@ -469,9 +469,21 @@ other than 0, a metric type past 2, a flag such as M, an unknown sub-TLV), or th
 no FAD, ospfd stops taking part in N, with the reason. Taking part, it lists N in
 SR-Algorithm and sends N's Prefix-SID. A commit refuses an unknown admin group, an index
 past the SRGB, or one index for two algorithms. `show.flex_algo` gives a row per area
-and algorithm: `participating`, `reason`, `winner`, `candidates` and `findings`. In
-ospf-cli: `show ospf flex-algorithm` or `show ip ospf flex-algo`. Paths per algorithm
-are not computed yet.
+and algorithm: `participating`, `reason`, `winner`, `candidates`, `routes`, `pruned` and
+`findings`. In ospf-cli: `show ospf flex-algorithm` or `show ip ospf flex-algo`.
+
+Taking part in N, ospfd computes N's tree in each area (RFC 9350 section 13): only
+routers that list N, each link pruned by the FAD's rules in order (exclude admin
+groups, exclude SRLGs, include-any, include-all, then a missing metric), at the FAD's
+metric: the IGP's, the link's min delay, or its TE metric, as `show.topology` reads
+them. A delay of 2^24 - 1 or a TE metric of 2^32 - 1 is a last resort; a path is capped
+at 0xFFFFFFFF. Each prefix with a Prefix-SID for N and a path in N's tree gets a label
+route, N's index in our SRGB, toward the next hop's label for it; with no path, no label
+route, so the label is dropped (section 14.1). IP routes stay on algorithm 0, and so do
+inter-area and external prefixes until the M flag. An index algorithm 0 already uses is
+`prefix_sid_duplicate`. `routes` lists N's prefixes with their index and label; `pruned`
+each link left out and the rule. `show.labels` gives each label's `algorithm`, and
+`show mpls label` an Algo column. TI-LFA protects algorithm 0's labels only.
 
 After each SPF run, and when an SR LSA or an adjacency changes, ospfd works out its label
 table (RFC 8665, RFC 8660): each route's in-label is its index in our SRGB; toward a

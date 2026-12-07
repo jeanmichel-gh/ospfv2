@@ -264,10 +264,13 @@ module OSPFv2
           @i.sr_labels&.nodes&.[]([aid, Addr.to_s(node[1])])&.srgb || []
         end
 
-        # A Prefix-SID's label route backs up as its prefix does.
+        # A Prefix-SID's label route backs up as its prefix does. Only
+        # algorithm 0's: a flex-algo's backup must keep its constraints
+        # (RFC 9350 section 14.1), which waits for TI-LFA per algorithm
+        # (docs/design/flex-algo.md, step 10).
         def label_backups
           (@i.sr_labels&.entries || {}).each_value do |e|
-            next unless e.kind == :prefix_sid && (b = @routes[e.fec])
+            next unless e.kind == :prefix_sid && e.algorithm.zero? && (b = @routes[e.fec])
 
             @labels[e.label] = b
           end

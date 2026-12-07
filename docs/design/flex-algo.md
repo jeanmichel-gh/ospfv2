@@ -620,6 +620,24 @@ A property for the tests, isisd's: a FAD with metric type 0 and no
 constraints, every router taking part, gives the same next hops as
 algorithm 0, on 300 random topologies.
 
+Built in step 5, where it adds to the above:
+
+- `Spf.flex(router_id:, area:, algorithm:)` runs `intra_area` on one
+  area with an `Spf::Algorithm`. It gives the routes, the pruned links
+  and the vertices reached. `Spf.run` and `Spf.links` are unchanged
+  without an algorithm.
+- A network's links to its routers also drop a router that does not
+  take part.
+- A pruned virtual link's rule is `virtual_link`. A router that does not
+  take part is not in `pruned`: it is a node, not a link.
+- A prefix's metric adds the stub link's metric to the path, as RFC
+  2328 16.1 does. RFC 9350 sets no other for an intra-area prefix, and
+  forbids a FAPM on one (section 13.1).
+- The catalog test reads the topologies as ospfd reads an area, through
+  `FlexAlgo`, `RouterInformation` and `LinkAttributes`, without a
+  running router. The label table is tested on four running routers
+  over `Fib::Memory`.
+
 ### Labels and forwarding
 
 `SrLabels` gains `algorithm:`. For N:
@@ -634,7 +652,12 @@ algorithm 0, on 300 random topologies.
 
 Algorithm 0's table is built first, then each N in order. An index
 already used by a table built before is `prefix_sid_duplicate`, and the
-first table keeps it (isisd, step 5). The FIB manager installs every
+first table keeps it (isisd, step 5). Built in step 5: a duplicate
+inside one algorithm's table leaves both out, as for algorithm 0. An
+algorithm's out-labels go on its label routes only, never on an IP
+route. TI-LFA backs up algorithm 0's label routes only, until step 10:
+RFC 9350 section 14.1 wants an algorithm's backups under its
+constraints. The FIB manager installs every
 table through the same netlink code, with ospfd's protocol id. The host
 checks (`net.mpls.platform_labels`, `net.mpls.conf.IF.input`) are
 unchanged.
@@ -694,7 +717,11 @@ Additive, each in `api.info`:
   Built in step 4: that is for `not configured to participate`; with no
   FAD there is no winner and `candidates` is empty, and with an
   unsupported one the winner and candidates are given, to show why.
-  `routes` and `pruned` come with the calculation, step 5.
+  `routes` and `pruned` come with the calculation, step 5. Built in
+  step 5: each route also gives its `index`, and `label`, nil when no
+  label route was made; `pruned` gives the router's link as the
+  router-LSA has it. `show.segment_routing`'s `algorithm_sids` is not
+  built yet.
   `candidates` lists the winner first. `pruned` answers routescope's
   question I5 for ospfd: the links, and the rule, so routescope need not
   compute them. Colors are bit positions, as isisd gives them.
