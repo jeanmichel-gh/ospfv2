@@ -90,9 +90,16 @@ class TestFrrTiLfa < Test::Unit::TestCase
 
   def frr_version = `#{FrrLab::FRR}/ospfd --version`[/version (\S+)/, 1]
 
+  # FRR's half reads its backups from zebra, which without MPLS in the
+  # kernel kept one label of each stack (CI, 2026-12-07): mpls_router.
+  def frr_ready
+    omit "FRR's answers are recorded on #{FRR_VERSION}; this is #{frr_version}" unless frr_version == FRR_VERSION
+    flunk 'needs MPLS in the kernel: modprobe mpls_router' unless File.exist?('/proc/sys/net/mpls/platform_labels')
+  end
+
   FRR_PLR.each do |name|
     define_method(:"test_frr_#{name}") do
-      omit "FRR's answers are recorded on #{FRR_VERSION}; this is #{frr_version}" unless frr_version == FRR_VERSION
+      frr_ready
       entry = OSPFv2::Fault.ti_lfa_topology(name)
       @lab = TiLfaLab.new("tl#{Process.pid % 1000}", name, frr: [entry[:plr]]).start
       assert_equal FRR.fetch(name), @lab.settled_repair, entry[:description]
@@ -106,7 +113,7 @@ class TestFrrTiLfa < Test::Unit::TestCase
   # FRR as B, a bystander, the core the PLR. FRR sends two Adj-SIDs per
   # adjacency; the core's repair takes one to D and forwards as the RFC's.
   def test_frr_bystander_two_adj_sids
-    omit "FRR's answers are recorded on #{FRR_VERSION}; this is #{frr_version}" unless frr_version == FRR_VERSION
+    frr_ready
     entry = OSPFv2::Fault.ti_lfa_topology(:ti_lfa_two_adj_sids)
     @lab = TiLfaLab.new("tl#{Process.pid % 1000}", :ti_lfa_two_adj_sids, frr: ['B']).start
     assert_equal self.class.core_expects(entry), @lab.settled_repair, entry[:description]
@@ -118,7 +125,7 @@ class TestFrrTiLfa < Test::Unit::TestCase
   # has no label for B to D (RFC 8665 7.4.2 allows one, and ospfd sends it,
   # ti-lfa.md question 12).
   def test_frr_bystander_lan_adj_sid
-    omit "FRR's answers are recorded on #{FRR_VERSION}; this is #{frr_version}" unless frr_version == FRR_VERSION
+    frr_ready
     @lab = TiLfaLab.new("tl#{Process.pid % 1000}", :ti_lfa_lan_adj_sid, frr: ['B']).start
     assert_equal({ unprotected: :no_sid }, @lab.settled_repair)
     assert_equal({ 'A' => 2, 'C' => 2 }, @lab.adj_sids('B').values.tally)

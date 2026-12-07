@@ -1105,6 +1105,10 @@ One topic each, in ospfv2 unless said, in this order:
        entries whose PLR is point-to-point only, held to the table
        "FRR 10.5.1, measured" gives; two bystander tests, FRR as B. On
        another FRR version they are omitted.
+     - FRR's half needs MPLS in the kernel. Without it, in CI's first
+       run, zebra kept the first label of each backup's stack and five
+       entries read short; CI's `interop-frr` job loads `mpls_router`
+       and `mpls_iptunnel` now, as the `sr` job does.
      - Sabotaged, each failed: FRR's Adj-SIDs not read (the bystander
        test); a stopped ospfd not seen (Figure 1 never settles).
      - The host's ospfd runs only with Ubuntu's AppArmor profile for it
