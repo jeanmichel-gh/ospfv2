@@ -53,8 +53,10 @@ module OSPFv2
       class Backups
         # A route's backup: the interface and the next hop's address it
         # leaves by, the labels top first, and the repair. +fallback+ is
-        # for node protection's link fallback, step 3.
-        Backup = Struct.new(:interface, :gateway, :labels, :repair, :fallback) do
+        # for node protection's link fallback, step 3. +held+: kept from
+        # the last computation while the route still goes out an interface
+        # that is gone (docs/design/ti-lfa-held-backups.md).
+        Backup = Struct.new(:interface, :gateway, :labels, :repair, :fallback, :held) do
           def protected? = true
 
           # :link or :node, what it protects against.
@@ -75,9 +77,11 @@ module OSPFv2
         # neighbor on it. +neighbor+ is the router ID on a point-to-point
         # interface, and of F under node protection; +network+ the DR's
         # address on a broadcast one. +fallback+ counts the routes that took
-        # the link's backup because the node left them unprotected.
+        # the link's backup because the node left them unprotected. +held+:
+        # the interface is gone, and these are the routes still out of it,
+        # with the backups they had (docs/design/ti-lfa-held-backups.md).
         Summary = Struct.new(:area, :interface, :neighbor, :network, :mode, :protected, :ecmp, :unprotected,
-                             :fallback, keyword_init: true)
+                             :fallback, :held, keyword_init: true)
 
         # Per area: how many trees, how long it took.
         Run = Struct.new(:trees, :seconds)
@@ -85,9 +89,13 @@ module OSPFv2
         attr_reader :routes, :labels, :summaries, :areas, :maximum_labels
 
         # +interfaces+: name => :link or :node, the interfaces with TI-LFA.
-        # +maximum_labels+: the most labels a backup pushes.
-        def initialize(instance, interfaces:, maximum_labels: MAX_DEPTH)
+        # +maximum_labels+: the most labels a backup pushes. +previous+: the
+        # last computation's Backups, whose backups a gone interface's
+        # routes keep until SPF moves them.
+        def initialize(instance, interfaces:, maximum_labels: MAX_DEPTH, previous: nil)
           @i = instance
+          @previous = previous
+          @summary_of = {} # route dest => the Summary it was counted in
           @me = [:router, instance.router_id]
           @interfaces = interfaces
           @maximum_labels = maximum_labels
@@ -109,6 +117,7 @@ module OSPFv2
             list.sort_by { |i, _| i.name }.each { |i, mode| protect(graph, ti, aid, i, mode) }
             @areas[aid] = Run.new(graph.trees, @i.loop.clock.now - started)
           end
+          hold
           label_backups
           self
         end
@@ -124,11 +133,50 @@ module OSPFv2
           @summaries.map do |s|
             { area: Addr.to_s(s.area), interface: s.interface, neighbor: s.neighbor && Addr.to_s(s.neighbor),
               network: s.network && Addr.to_s(s.network), mode: s.mode.to_s, protected: s.protected, ecmp: s.ecmp,
-              fallback: s.fallback, unprotected: s.unprotected.sort.to_h.transform_keys(&:to_s) }.compact
+              fallback: s.fallback, unprotected: s.unprotected.sort.to_h.transform_keys(&:to_s), held: s.held }.compact
           end
         end
 
+        # The Summary a route's backup was counted in.
+        def summary_of(dest) = @summary_of[dest]
+
         private
+
+        # docs/design/ti-lfa-held-backups.md. An interface with TI-LFA that
+        # is gone or down protects nothing now. But the route table is the
+        # last SPF's, and until SPF runs again (RFC 8405's back-off, up to
+        # its long delay) routes still go out of it. Each keeps the backup
+        # the last computation gave it, the repair for this very failure,
+        # so the kernel can still take it. A Backup whose own next hop's
+        # interface is gone too is dropped. Once SPF moves the routes,
+        # nothing goes out the interface and nothing is held.
+        def hold
+          return unless @previous
+
+          held = {}.compare_by_identity # the last computation's Summary => its held one
+          @interfaces.each_key.sort.each do |name|
+            next if @i.interfaces[name]&.up?
+
+            routes_through(name).each do |route, _|
+              dest = route.dest_s
+              b = @previous.routes[dest] or next
+              was = @previous.summary_of(dest) or next
+              next if b.is_a?(Backup) && !@i.interfaces[b.interface]&.up?
+
+              b = b.dup.tap { _1.held = true } if b.is_a?(Backup)
+              summary = held[was] ||= was.dup.tap do |s|
+                s.protected = s.ecmp = s.fallback = 0
+                s.unprotected = Hash.new(0)
+                s.held = true
+              end
+              record(summary, route, b)
+            end
+          end
+          held.each_value do |s|
+            @summaries << s
+            @areas[s.area] ||= @previous.areas[s.area]
+          end
+        end
 
         # The failure of +iface+: our link to the neighbor, or to the
         # network; with node protection, each neighbor. A point-to-point
@@ -146,7 +194,7 @@ module OSPFv2
           key = graph.keys(@me, target).include?(iface.address) ? iface.address : :all
           link = ti.link(target, key)
           found_link = ti.protect(link)
-          through = routes_through(iface)
+          through = routes_through(iface.name)
           if mode == :node
             protect_nodes(graph, ti, aid, iface, target, key, through, link, found_link)
           else
@@ -158,11 +206,11 @@ module OSPFv2
           end
         end
 
-        # The routes whose next hops leave on +iface+, with those hops. Not
-        # a network of ours on it: nothing to repair there.
-        def routes_through(iface)
+        # The routes whose next hops leave on interface +name+, with those
+        # hops. Not a network of ours on it: nothing to repair there.
+        def routes_through(name)
           @i.route_table.routes.values.sort_by { [_1.prefix, _1.prefix_len] }.filter_map do |route|
-            on = route.next_hops.select { _1.interface == iface.name }
+            on = route.next_hops.select { _1.interface == name }
             [route, on] unless on.empty? || on.any? { _1.gateway.nil? }
           end
         end
@@ -217,6 +265,7 @@ module OSPFv2
 
         def record(summary, route, backup)
           @routes[route.dest_s] = backup
+          @summary_of[route.dest_s] = summary
           count(summary, backup)
         end
 

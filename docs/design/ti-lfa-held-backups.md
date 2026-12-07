@@ -1,6 +1,6 @@
 # TI-LFA: a backup held until SPF moves its route
 
-Status: draft, for the owner's approval. A fix to steps 2b and 2c of
+Status: approved by the owner, 2026-12-07. A fix to steps 2b and 2c of
 `docs/design/ti-lfa.md`, found by step 6's lab (#106).
 
 ## The gap
@@ -94,18 +94,24 @@ Additive only (CLAUDE.md, "These APIs are the contract").
 
 ## Tests
 
-- `test/unit/core/ti_lfa_backups_test.rb` (or the kernel test's file), on
-  the fake clock: a triangle with TI-LFA on a's interface to b. Make a
-  change, so the back-off is in its long wait and the router-LSA within
-  MinLSInterval of its last origination. Then remove the interface (a
-  lost carrier). Run the loop past the label table's turn, before SPF.
-  The route to b still goes out the gone interface, and its backup is
-  still there, the same next hop and labels, in `Fib::Memory`. After the
-  long delay SPF moves the route, and the backup is gone.
-  It fails before the fix, at the step "backup still there".
-- The same with the interface coming back before SPF: computed again,
-  not held.
-- A held backup whose own next hop interface also went: dropped.
+Built on the fake clock, each one failing without the fix:
+
+- `test/unit/daemon/ti_lfa_test.rb`,
+  `test_carrier_loss_in_the_long_wait_keeps_the_backup`. A commit
+  changes eth2's metric, so our router-LSA was just originated and SPF
+  is in its long wait. Then eth1 loses carrier. One second later the
+  route to 2.2.2.2 still goes out eth1, and its backup is still in the
+  kernel (`Fib::Memory`), marked `held` in `show.routes` and
+  `show.ti_lfa`. After the long delay SPF moves the route to eth2, and
+  the backup goes.
+- `test/unit/core/ti_lfa_backups_test.rb`,
+  `test_a_gone_interface_holds_its_backups`: the held backups, their
+  summary, the event's text, and nothing held once SPF has run.
+- `test_a_held_backup_needs_its_own_way_out`: a held backup whose own
+  next hop's interface is gone too is dropped.
+
+An interface that comes back before SPF is up, so it is computed again
+as before; no test of its own.
 
 ## The lab
 

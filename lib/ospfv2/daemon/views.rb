@@ -279,7 +279,7 @@ module OSPFv2
             rows = b.summaries.select { _1.area == aid }.map do |s|
               { interface: s.interface, neighbor: s.neighbor ? Core::Addr.to_s(s.neighbor) : node_name(r, [:network, s.network]),
                 mode: s.mode.to_s, protected: s.protected, ecmp: s.ecmp, fallback: s.fallback,
-                unprotected: s.unprotected.sort.to_h.transform_keys(&:to_s), algorithm: 0 }
+                unprotected: s.unprotected.sort.to_h.transform_keys(&:to_s), algorithm: 0, held: s.held }.compact
             end
             [Core::Addr.to_s(aid), { trees: run.trees, milliseconds: (run.seconds * 1000).round(1), protecting: rows }]
           end
@@ -300,7 +300,9 @@ module OSPFv2
           name = ->(node) { node_name(r, node) }
           out = { address: Core::Addr.to_s(b.gateway), interface: b.interface, labels: b.labels, case: rep.case.to_s,
                   protects: b.protects.to_s, path: rep.path.map(&name), p: name.(rep.p), q: name.(rep.q) }
-          { backup: b.fallback ? out.merge(fallback: true) : out }
+          out[:fallback] = true if b.fallback
+          out[:held] = true if b.held
+          { backup: out }
         when Core::TiLfa::Backups::Ecmp then { backup: { ecmp: true } }
         else { unprotected: b.reason.to_s }
         end

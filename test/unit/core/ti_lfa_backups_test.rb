@@ -84,6 +84,47 @@ class TestCoreTiLfaBackups < Test::Unit::TestCase
     assert_same @a.ti_lfa_backups.routes['3.3.3.3/32'], @a.ti_lfa_backups.labels[16_003]
   end
 
+  # eth0 goes, and SPF has not run yet (docs/design/ti-lfa-held-backups.md):
+  # the routes still out of eth0 keep their backups, marked held, and the
+  # kernel's view of them does not change. d's ECMP stays ECMP.
+  def test_a_gone_interface_holds_its_backups
+    ring
+    @a.ti_lfa = { interfaces: { 'eth0' => :link } }
+    before = @a.ti_lfa_backups
+    @a.remove_interface('eth0')
+    assert_equal 'eth0', @a.routes[[A['3.3.3.3'], 32]].next_hops.first.interface, 'no SPF yet'
+    assert_false @a.compute_backups, 'nothing to install changed'
+    b = @a.ti_lfa_backups
+    assert_equal before.installable, b.installable
+    to_c = b.routes['3.3.3.3/32']
+    assert_equal ['eth1', A['10.0.14.2'], [19_003], true], [to_c.interface, to_c.gateway, to_c.labels, to_c.held]
+    refute before.routes['3.3.3.3/32'].held, 'the last computation is not changed'
+    assert_instance_of TiLfa::Backups::Ecmp, b.routes['4.4.4.4/32']
+    s = b.summaries.first
+    assert_equal ['eth0', A['2.2.2.2'], :link, true, 4, 1], [s.interface, s.neighbor, s.mode, s.held, s.protected, s.ecmp]
+    assert_equal before.areas[0], b.areas[0], 'its area, from the last run'
+    assert_equal true, b.to_data.first[:held]
+    assert_match(/eth0 2\.2\.2\.2: 4 protected, 1 ecmp, held until SPF/, events(@a, :ti_lfa).last.message)
+    # SPF moves the routes: nothing out of eth0, nothing held.
+    assert @lab.run_until(10) { @a.routes[[A['3.3.3.3'], 32]].next_hops.map(&:interface) == ['eth1'] }
+    assert_empty @a.ti_lfa_backups.routes
+    assert_empty @a.ti_lfa_backups.summaries
+  end
+
+  # A held backup that leaves by an interface that is gone too is
+  # dropped: the kernel could not take it.
+  def test_a_held_backup_needs_its_own_way_out
+    ring
+    @a.ti_lfa = { interfaces: { 'eth0' => :link } }
+    before = @a.ti_lfa_backups
+    @a.remove_interface('eth0')
+    @a.remove_interface('eth1')
+    b = TiLfa::Backups.new(@a, interfaces: { 'eth0' => :link }, previous: before).compute
+    assert_empty b.installable
+    assert_instance_of TiLfa::Backups::Ecmp, b.routes['4.4.4.4/32'], 'nothing to install, kept for the views'
+    refute b.routes.key?('3.3.3.3/32')
+  end
+
   # One event when TI-LFA starts protecting, none while nothing changes,
   # one when it stops.
   def test_the_ti_lfa_event
