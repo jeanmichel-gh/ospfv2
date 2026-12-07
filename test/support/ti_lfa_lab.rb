@@ -6,6 +6,7 @@ require 'tmpdir'
 require 'open3'
 require 'rbconfig'
 require 'ospfv2/fault'
+require 'ospfv2/core'
 require_relative 'frr_lab'
 
 # A topology of TI-LFA's catalog (Fault::TI_LFA_TOPOLOGIES) on real
@@ -190,7 +191,12 @@ class TiLfaLab
   end
 
   # What keeps the lab from being whole: each router short of full
-  # neighbors, and each loopback the PLR has no route to.
+  # neighbors, each loopback the PLR has no route to, each router whose
+  # router-LSA, as the PLR holds it, lacks some of its links, and an SPF
+  # run due at the PLR. Its back-off can hold a run 5 s (RFC 8405's long
+  # delay), longer than settled_repair's 3 s between readings, so two
+  # readings of a repair computed before the last LSA agree. On a slow
+  # runner, ti_lfa_too_deep's was read that way (CI, #106).
   def unsettled
     out = {}
     @systems.each do |s|
@@ -200,7 +206,31 @@ class TiLfaLab
     routes = state(plr)['routes'] || {}
     missing = (@systems - [plr]).map { "#{router_id(_1)}/32" } - routes.keys
     out['missing routes'] = missing unless missing.empty?
+    short = short_router_lsas
+    out['short router-LSAs'] = short unless short.empty?
+    out['SPF pending at the PLR'] = true if state(plr)['spf_pending']
     out
+  end
+
+  # Each system whose router-LSA, in the database a core system holds (the
+  # PLR's, or the first core system's when FRR is the PLR), has fewer links
+  # to a router or a transit network (types 1 and 2) than it has
+  # interfaces: { name => "links of interfaces" }. A router sends a new
+  # router-LSA after an adjacency comes up only once MinLSInterval (5 s,
+  # RFC 2328 12.4) has passed since its last; until then every adjacency
+  # can be Full and the PLR compute on an area that lacks the link.
+  def short_router_lsas
+    viewer = frr?(plr) ? (@systems - @frr).first : plr
+    return {} unless viewer
+
+    held = Array(state(viewer)['lsas']&.values&.flatten).filter_map do |hex|
+      lsa = OSPFv2::Core::Lsa.parse([hex].pack('H*'))
+      [lsa.advr, lsa.router_links.count { [1, 2].include?(_1.type) }] if lsa.type == 1
+    end.to_h
+    @systems.filter_map do |s|
+      have = held.fetch(OSPFv2::Core::Addr.to_i(router_id(s)), 0)
+      [s, "#{have} of #{interfaces(s).size}"] if have < interfaces(s).size
+    end.to_h
   end
 
   # Waits until every adjacency is full and the PLR has a route to every
