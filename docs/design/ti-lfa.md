@@ -1114,6 +1114,39 @@ One topic each, in ospfv2 unless said, in this order:
      - The host's ospfd runs only with Ubuntu's AppArmor profile for it
        unloaded (`CLAUDE.md`), as CI's job does.
    - 5c. The packets at the PLR.
+
+     As built:
+     - `Fault::TI_LFA_PACKETS` (`fault/ti_lfa_packets.rb`), isis's six:
+       an IP packet and one on the destination's Prefix-SID, expected to
+       take the repair; an IP TTL of 1, an MPLS TTL of 1, an unknown
+       label and the PLR's Adj-SID to the failed neighbor, recorded. Each
+       on its own UDP source port, so an ICMP error that quotes it names
+       it.
+     - `TiLfaLab.new(..., sender: true)`: a host H behind the PLR, the
+       PLR's kernel set as `Daemon::System#mpls` and `#ti_lfa` set it,
+       and the core installing its routes, label routes and backups
+       (`core_runner.rb`'s `fib` with `ti_lfa`). `test/support/frames.rb`
+       sends and captures Ethernet frames through a packet socket, with
+       Ruby's `Socket` alone: no gem.
+     - `test/integration/kernel_ti_lfa_test.rb`, on `ti_lfa_pq_node`: the
+       PLR's daemon stopped (SIGSTOP), the far end of S-F down, then
+       every packet from H, captured at A and at H. In CI's
+       `interop-frr` job.
+     - Measured 2026-12-07 on ospflab, Linux 7.0, the same as isis's:
+       - ospfd's kernel takes the backup, and the IP packet reaches A
+         with B's Node-SID in A's SRGB, then D's in B's, IP TTL 63: RFC
+         9855's repair.
+       - The packet on D's Prefix-SID is dropped. A label route has no
+         backup in the kernel ("The data plane"); the test holds it as
+         a gap, and fails when the gap closes.
+       - An IP TTL of 1 gets time exceeded (11/0) from S. An MPLS TTL of
+         1, an unknown label, and S's Adj-SID to F are dropped, nothing
+         back.
+       - FRR 10.5.1 as the PLR: zebra installs one route to D and no
+         backup. When the carrier goes, nothing reaches A; the IP packets
+         get destination unreachable (3/0), the labelled ones nothing.
+     - Sabotaged, each failed: the core's backups not installed; a label
+       stack read without its bottom-of-stack bit.
 6. **The lab** `ospf-tilfa`, `test/lab/ti_lfa_test.sh`, CI's job.
 
 Then routescope's spec and its pull requests.

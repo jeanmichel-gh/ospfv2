@@ -35,7 +35,10 @@
 # and fallback; or {"ecmp": true}; or {"unprotected": reason}.
 #
 # With "fib": true the routes go into the namespace's kernel table over
-# netlink (protocol 89, main table), and SIGTERM withdraws them.
+# netlink (protocol 89, main table), and SIGTERM withdraws them; with
+# "ti_lfa" too, each route's backup at its metric plus 100. The host's
+# sysctls are the caller's: net.mpls.platform_labels, MPLS input,
+# ignore_routes_with_linkdown (Daemon::System#mpls and #ti_lfa).
 #
 # STATE holds neighbors, LSDB keys, packet counters, the routing table,
 # and every LSA in hex (lsas: {area: [hex]}, externals: [hex]) so a test
@@ -120,7 +123,10 @@ fib = nil
 if config[:fib]
   log = ->(level, msg) { warn "#{level} #{msg}" unless level == :debug }
   fib = OSPFv2::Fib::Manager.new(loop: loop_, backend: OSPFv2::Fib::Netlink.new, logger: log)
-  loop_.call { fib.attach(router) }
+  loop_.call do
+    fib.backups_on = true if config[:ti_lfa]
+    fib.attach(router)
+  end
 end
 
 stop = false

@@ -183,3 +183,4 @@ end
 require_relative 'fault/ti_lfa'
 require_relative 'fault/flex_algo'
 require_relative 'fault/behaviours'
+require_relative 'fault/ti_lfa_packets'
