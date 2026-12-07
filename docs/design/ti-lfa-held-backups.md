@@ -127,3 +127,11 @@ long wait: a loss close to the quiet case, not 428.
   follow-up for isis.
 - The label routes have no backup in the kernel. They switch when SPF
   runs, as before.
+- A failure that carrier does not show (BFD Down, the dead interval)
+  is not helped. The interface stays up, so the kernel keeps using the
+  route through it and never takes the backup. The flow moves when SPF
+  runs, and in the back-off's long wait that is 5 s: 518 of 800 lost in
+  the lab's BFD case, CI run 47815254436, 2026-12-07, against 62 to 67
+  with a quiet back-off. The gate waits for a quiet back-off before that
+  case only. Switching to the backups at BFD Down, before SPF, is a
+  design question for the owner.
