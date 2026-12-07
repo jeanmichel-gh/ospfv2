@@ -1,0 +1,233 @@
+# TI-LFA step 7: inter-area and external routes
+
+Status: approved by the owner, 2026-12-07, with the recommended answer
+to each open question. Step 7 of `docs/design/ti-lfa.md`.
+
+## What step 7 is
+
+Steps 1 to 6 protect intra-area routes. An inter-area route is
+`unprotected: inter_area`, and an external one `unprotected: external`.
+`ti-lfa.md` deferred them, answer 3: "protected in step 7". Its step
+list says: "repaired toward their ABR, ASBR or forwarding address, where
+RFC 5286 section 6.3's cases do not touch the area. Needs the two-area
+lab sr-ospf.md left open."
+
+This note says which exit a repair goes to, the labels it pushes, which
+areas are not safe, and how it is tested.
+
+## What the RFCs say
+
+Read from the RFC texts on 2026-12-07.
+
+- **RFC 9855 section 1**: the techniques "are limited to protecting
+  links, nodes, and SRLGs that are within a link-state IGP area.
+  Protecting domain exit routers and/or links attached to another
+  routing domain is beyond the scope of this document." Step 7 still
+  protects only our own link or neighbor. Only the destination is
+  outside the area.
+- **RFC 9855 section 10**: TI-LFA "does not protect external
+  destinations". This is about the destination, not the failure, as
+  section 1 is. For an external route, step 7 repairs the path to the
+  ASBR or to the forwarding address, inside our area.
+- **RFC 5286 section 6.1**, multi-homed prefixes: a router "SHOULD
+  compute the alternate next-hop for an IGP multi-homed prefix by
+  considering alternate paths via all routers that have announced that
+  prefix". It "MAY safely simplify ... by assuming that the MHP is
+  solely attached to the router that was its pre-failure optimal point
+  of attachment". Steps 1 to 6 take the simplification for intra-area
+  routes (`Route#advr`).
+- **RFC 5286 section 6.3**: a path can leave an area and come back.
+  This happens "whenever a router considers the same route from
+  multiple areas":
+  a. virtual links;
+  b. an alternate ABR (RFC 3509) not connected to the backbone;
+  c. an ASBR that is also an ABR, announced into several areas;
+  d. an external prefix from several ASBRs, or with several forwarding
+     addresses, in different areas.
+
+  "Loop-free alternates should not be used in an area where one of the
+  above issues affects that area."
+- **RFC 5286 section 6.3.1**: with a forwarding address, "the
+  alternate next-hops SHOULD be computed by selecting among the
+  alternate paths to the forwarding link(s) instead of among alternate
+  paths to the ASBR."
+- **RFC 3509 section 2.2**: a router attached to several areas sets the
+  B bit only once it is an ABR. On Cisco's reading, that means the
+  backbone is one of its actively attached areas. An ABR with no active
+  backbone connection looks at every attached area's summaries.
+
+## What exists
+
+Read at ospfv2 `d44be5c`, 2026-12-07.
+
+- **Inter-area routes** (`Spf::Calculation#inter_area`, RFC 2328
+  16.2). A route keeps the area whose summaries gave it (`Route#area`)
+  and its best ABR (`Route#advr`). Equal-cost ABRs add their next hops.
+  An ABR with a backbone neighbor reads backbone summaries only (RFC
+  3509).
+- **External routes** (`#external`, 16.4). The next hops are those of
+  the route to the ASBR, or of the route to the forwarding address
+  (`Route#forwarding`). `Route#advr` is the ASBR. A type 5 route has
+  `area: nil`. The route to the ASBR or the address is not kept on the
+  route.
+- **Prefix-SIDs across areas.** An ABR gives each type 3 it originates
+  the SID of its route (RFC 8665 section 7.2,
+  `Instance#inter_area_sids`), with NP set. Its own prefixes keep their
+  own flags, so an ABR's loopback keeps N, and it has a Node-SID in
+  each of its areas. An external's SID is read from the type 11s
+  (`SrLabels#route_sid`).
+- **FRR** 10.7.1 protects neither inter-area nor external routes
+  (`ti-lfa.md`, measured).
+
+## The rule
+
+### 1. The exits
+
+A route's exits are the routers in the protected interface's area,
+`aid`, where its traffic leaves the part TI-LFA computes:
+
+- **inter-area**: each ABR in `aid` whose type 3 for the prefix SPF
+  would read (not MaxAge, metric below LSInfinity, an ABR reached
+  intra-area);
+- **external, no forwarding address**: the ASBR when it is in `aid`.
+  Otherwise each ABR in `aid` with a type 4 for it;
+- **external with a forwarding address** (5286 6.3.1): the exits of the
+  route to that address. That is the routers that advertise its prefix
+  in `aid` when that route is intra-area, and its ABRs when it is
+  inter-area.
+
+Each exit has an advertised cost beyond it: the summary's metric, or
+the type 4's. For an intra-area ASBR or address, the cost is 0.
+
+### 2. Which exit (open question 1)
+
+**Post-convergence (recommended).** RFC 9855 repairs along the path
+after the failure. With two ABRs, the failure can move the best one.
+For each exit E, the post-failure tree gives `d_new(E)`. Take the E with
+the least `d_new(E) + cost beyond E`, the lowest router ID on a tie.
+This is 5286 6.1's SHOULD. `TiLfa` already builds the post-failure tree
+for each failure. It would keep the tree, so `Backups` can read the
+distances. For an external, the type 1 and type 2 comparisons are
+`Spf::Calculation`'s, done on these distances.
+
+The other way is 6.1's simplification: the pre-failure exit only,
+`Route#advr` or the forwarding address's route. It is smaller. But with
+two ABRs it repairs toward the far one, through P and Q, while the
+network converges toward the near one. That can be `too_deep` where the
+post-convergence path needs no label at all.
+
+Intra-area routes keep 6.1's simplification, as steps 1 to 6 built
+them. Moving them too is its own question (open question 5).
+
+### 3. The labels
+
+The repair is `TiLfa#repair` toward E, so it ends at Q. Q's path to E
+avoids the failure; that is what Q-space means. After that, the steps
+differ from an intra-area repair:
+
+1. the repair's segments, as steps 1 to 6 encode them;
+2. E's Node-SID in Q's SRGB, unless Q is E;
+3. the route's Prefix-SID in E's SRGB, if the route has one.
+
+Step 2 is new. An intra-area repair pushes the prefix's SID in Q's
+SRGB, and Q forwards it along Q's own best path to the prefix. For an
+inter-area or external route, that path can go to another exit, back
+through the failure (5286 6.1's case). E's Node-SID pins the exit.
+
+With no Prefix-SID, the packet reaches E as IP, after E's Node-SID is
+popped, and E routes it. When E is the post-convergence exit and Q is
+E, the stack is the same as an intra-area repair's. `too_deep` and
+`no_label` apply to the whole stack. A route's label route takes its
+backup, as now (`label_backups`).
+
+### 4. Areas RFC 5286 6.3 rules out
+
+The PLR checks what its own LSDB shows. A route in an area that fails
+a check is unprotected, with one reason per case. These reasons are new
+values of `unprotected`, an additive change.
+
+| 6.3 | The check, in `aid` | Reason |
+| --- | --- | --- |
+| a | some router-LSA in `aid` has the V bit (a transit area), or `aid` is the backbone and some router-LSA there has a virtual link | `virtual_link` (the existing value, for the area as for a route) |
+| b | we are in the backbone too, and an ABR of `aid` (B bit) has no transit or point-to-point link in its backbone router-LSA | `alternate_abr` |
+| c | an external's ASBR has the B bit in `aid`, or our SPF reaches it in more than one area | `asbr_in_areas` |
+| d | the prefix has usable AS-external-LSAs whose ASBRs or forwarding addresses we reach in different areas | `external_in_areas` |
+
+What the PLR cannot see, and this note does not claim:
+
+- **b from inside a non-backbone area.** A router in that area and
+  another one, without the backbone, sets no B bit (RFC 3509). It
+  originates no summaries, so nothing in the LSDB shows it.
+- **c and d beyond one hop of areas.** Only the ABRs see in which area
+  an ASBR behind them sits.
+
+Open question 2 asks whether to protect in spite of these limits.
+
+`inter_area` and `external` stop being given. A reader that lists the
+reasons as keys, as `show.ti_lfa` does, sees one key less. That is not a
+field removed.
+
+## Tests
+
+Each RFC case gets an entry, and each entry its expected answer, as
+steps 4a and 4b did.
+
+- **The catalog.** `Fault::TI_LFA_AREAS`, in `fault/ti_lfa.rb`. Each
+  entry gives areas, routers, links, summaries, externals, the PLR, the
+  route, and the expected exit, segments and labels, or the reason:
+  - one ABR;
+  - two ABRs, where the failure moves the exit;
+  - two ABRs, where it does not;
+  - an ASBR in the area;
+  - an ASBR behind a type 4;
+  - a forwarding address;
+  - a route with no Prefix-SID, which ends at E as IP;
+  - `too_deep` from E's extra label;
+  - one entry for each of 6.3's a to d, each giving its reason.
+- **Unit tests.** Each entry runs as Core instances on the fake clock
+  over a Hub, ABRs included, and the PLR's `show.ti_lfa` is held to it.
+  Each check is broken once, and its entry must fail.
+- **The simulator's route entries.** `ti_lfa_inter_area` and
+  `ti_lfa_external` (4b) keep their topologies, with a new expectation.
+  The only path is through the protected link, so they become `no_path`.
+- **The namespace lab, the two-area lab sr-ospf.md left open.**
+  `TiLfaLab` gains an area per link, so ABRs are real ospfd routers.
+  The catalog runs there, as 5a's did. FRR is a bystander and an ABR.
+  Its answers as the PLR are recorded, as 5b's were. One inter-area
+  entry is also sent as packets at the PLR, as 5c's were.
+- **The lab `ospf-tilfa`.** Open question 3.
+
+## Pull requests
+
+- **7a.** The exits, the choice, the labels, the 6.3 checks, the
+  catalog and its unit tests, `show.ti_lfa`'s new reasons, the README
+  and ospf-cli forms.
+- **7b.** The namespace lab in two areas, with FRR, and the packets at
+  the PLR.
+- **7c.** Only if open question 3 is yes: `ospf-tilfa` gains a second
+  area, and its gate a case.
+
+## Open questions for the owner
+
+Each has a recommended answer.
+
+1. **Which exit.** The post-convergence exit (5286 6.1's SHOULD), or the
+   pre-failure one (its MAY)? *Recommended: post-convergence.* RFC
+   9855's repair is the post-convergence path. With two ABRs, the
+   pre-failure exit can give a deep repair where none is needed.
+2. **Limits of 6.3.** Protect an area that passes the checks the PLR
+   can make, even though b and c to d are partly invisible from it? Or
+   protect only on an ABR attached to the backbone, which sees more?
+   *Recommended: protect, and document the limits.* The checks rule out
+   what the LSDB shows. An internal router never sees an alternate ABR
+   in any design. The other choice would leave internal routers, the
+   common PLR, with nothing.
+3. **The container lab.** Does `ospf-tilfa` gain a second area (7c), or
+   does the namespace lab carry step 7? *Recommended: the namespace lab
+   in 7b, and 7c later if routescope wants an inter-area view.*
+4. **One knob to turn step 7 off?** Junos's `post-convergence-lfa` has
+   no such leaf. *Recommended: no knob.*
+5. **Intra-area multi-homed prefixes.** Do they move to the
+   post-convergence exit in the same step? *Recommended: no.* They work
+   today, and that would be its own change, with its own catalog
+   entries.
