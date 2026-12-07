@@ -147,6 +147,9 @@ until stop
       # The last SPF runs: when one was asked for, when it ran, and which
       # RFC 8405 delay it waited (initial, short, long). A test that
       # times a failover says where its seconds went with these.
+      # An SPF run is due (RFC 8405's delay): what the routes and backups
+      # say is from before the database's last change.
+      spf_pending: router.spf.pending?,
       spf: router.spf_log.last(5).map do |r|
         { n: r.n, delay: r.delay, triggered_at: r.triggered_at&.utc&.iso8601(3), time: r.time.utc.iso8601(3),
           reasons: r.reasons.first(3).map(&:to_s) }
