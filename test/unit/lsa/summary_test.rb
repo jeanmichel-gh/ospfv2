@@ -99,37 +99,3 @@ class TestLsaAsbrSummary < Test::Unit::TestCase
     assert_equal asbr_summary.to_shex, AsbrSummary.new(asbr_summary).to_shex
   end
 end
-
-
-__END__
-
-R1#show ip ospf database summary 
-
-            OSPF Router with ID (1.1.1.1) (Process ID 1)
-
-                Summary Net Link States (Area 0)
-
-  Routing Bit Set on this LSA
-  LS age: 67
-  Options: (No TOS-capability, No DC, Upward)
-  LS Type: Summary Links(Network)
-  Link State ID: 30.0.1.0 (summary Network Number)
-  Advertising Router: 0.1.0.1
-  LS Seq Number: 80000001
-  Checksum: 0xE855
-  Length: 28
-  Network Mask: /24
-        TOS: 0  Metric: 0 
-
-  Routing Bit Set on this LSA
-  LS age: 67
-  Options: (No TOS-capability, No DC, Upward)
-  LS Type: Summary Links(Network)
-  Link State ID: 30.0.2.0 (summary Network Number)
-  Advertising Router: 0.1.0.1
-  LS Seq Number: 80000001
-  Checksum: 0xDD5F
-  Length: 28
-  Network Mask: /24
-        TOS: 0  Metric: 0 
-
