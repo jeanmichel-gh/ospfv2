@@ -1,0 +1,154 @@
+# ospfv2's lab for testing TI-LFA (RFC 9855; docs/design/ti-lfa.md, "The
+# lab"): six ospfd routers and one FRR in a ring with a chord from r2 to
+# r5, the link from r1 to r2 a broadcast network with r6 on it too, and
+# the simulator, s1, behind r3. isis's isis4r-tilfa is the model.
+#
+#   r1 ---------- N ---------- r2 ---- r3 ---- s1 -- t1 (simulated)
+#   |             |            |   10  |   10
+# 10|             |          10|     10|
+#   |             |            |       |
+#   f1 --- 30 --- r6 -- 1000 - r5 ---- r4
+#                                1000
+#
+#   N, 10.0.126.0/24: a broadcast network, sw's bridge; r1, r2 and r6 on
+#   it, each at 10, r2 the DR and r1 the BDR.
+#
+#   r1  21000   r2  22000   r3  23000   r4  24000   SRGB start; Node-SID
+#   r5  25000   r6  26000   f1  16000 (FRR)         index N on 10.255.0.N
+#   t1  30000, index 10, simulated by s1 (10.255.0.9, no SID)
+#
+# Point-to-point links 10.0.AB.0/30 between rA and rB, the lower at .1,
+# f1 as 7 at .2, s1 as 9 at .2; on N, rN at .N.
+#
+# TI-LFA: r1's eth1, to N, `post-convergence-lfa node-protection`; r1's
+# eth2, to f1, and r6's eth1, to N, `post-convergence-lfa`. f1 runs SR
+# and no TI-LFA: a bystander whose Adj-SIDs r1's repairs start with.
+# BFD on N, at 300 ms times 3, bfdd4r's floor. ABOUT.md gives the repairs.
+#
+# Label routes need the mpls_router and mpls_iptunnel modules on the host
+# (the lab VMs load them at boot). Each ospfd node sizes its label table
+# and turns on forwarding before ospfd starts; FRR's exec does the same.
+#
+# Images: ospfv2:latest, built in ~/ospfv2 with bfd4r beside it, and FRR
+# 10.2.1, the version ospfv2's labs and CI pin:
+#   docker build -t ospfv2 --build-context bfd4r=../bfd4r .
+#   docker pull quay.io/frrouting/frr:10.2.1
+#   sudo containerlab deploy -t ospf-tilfa.clab.yml
+# test/lab/ti_lfa_test.sh runs it and is its gate.
+name: ospf-tilfa
+
+topology:
+  defaults:
+    labels: { routescope.protocols: ospf }
+  nodes:
+    r1:
+      kind: linux
+      image: ospfv2:latest
+      binds: [r1:/etc/ospfv2]
+      entrypoint: sh
+      cmd: >-
+        -c "for i in eth1 eth2; do until ip link show $i >/dev/null 2>&1; do sleep 0.2; done; done;
+        ip addr add 10.0.126.1/24 dev eth1; ip addr add 10.0.17.1/30 dev eth2; ip addr add 10.255.0.1/32 dev lo;
+        ip route del default dev eth0 2>/dev/null;
+        echo 1 > /proc/sys/net/ipv4/ip_forward; echo 100000 > /proc/sys/net/mpls/platform_labels;
+        exec with-bfdd4r ospfd"
+    r2:
+      kind: linux
+      image: ospfv2:latest
+      binds: [r2:/etc/ospfv2]
+      entrypoint: sh
+      cmd: >-
+        -c "for i in eth1 eth2 eth3; do until ip link show $i >/dev/null 2>&1; do sleep 0.2; done; done;
+        ip addr add 10.0.126.2/24 dev eth1; ip addr add 10.0.23.1/30 dev eth2; ip addr add 10.0.25.1/30 dev eth3; ip addr add 10.255.0.2/32 dev lo;
+        ip route del default dev eth0 2>/dev/null;
+        echo 1 > /proc/sys/net/ipv4/ip_forward; echo 100000 > /proc/sys/net/mpls/platform_labels;
+        exec with-bfdd4r ospfd"
+    r3:
+      kind: linux
+      image: ospfv2:latest
+      binds: [r3:/etc/ospfv2]
+      entrypoint: sh
+      cmd: >-
+        -c "for i in eth1 eth2 eth3; do until ip link show $i >/dev/null 2>&1; do sleep 0.2; done; done;
+        ip addr add 10.0.23.2/30 dev eth1; ip addr add 10.0.34.1/30 dev eth2; ip addr add 10.0.39.1/30 dev eth3; ip addr add 10.255.0.3/32 dev lo;
+        ip route del default dev eth0 2>/dev/null;
+        echo 1 > /proc/sys/net/ipv4/ip_forward; echo 100000 > /proc/sys/net/mpls/platform_labels;
+        exec with-bfdd4r ospfd"
+    r4:
+      kind: linux
+      image: ospfv2:latest
+      binds: [r4:/etc/ospfv2]
+      entrypoint: sh
+      cmd: >-
+        -c "for i in eth1 eth2; do until ip link show $i >/dev/null 2>&1; do sleep 0.2; done; done;
+        ip addr add 10.0.34.2/30 dev eth1; ip addr add 10.0.45.1/30 dev eth2; ip addr add 10.255.0.4/32 dev lo;
+        ip route del default dev eth0 2>/dev/null;
+        echo 1 > /proc/sys/net/ipv4/ip_forward; echo 100000 > /proc/sys/net/mpls/platform_labels;
+        exec with-bfdd4r ospfd"
+    r5:
+      kind: linux
+      image: ospfv2:latest
+      binds: [r5:/etc/ospfv2]
+      entrypoint: sh
+      cmd: >-
+        -c "for i in eth1 eth2 eth3; do until ip link show $i >/dev/null 2>&1; do sleep 0.2; done; done;
+        ip addr add 10.0.45.2/30 dev eth1; ip addr add 10.0.56.1/30 dev eth2; ip addr add 10.0.25.2/30 dev eth3; ip addr add 10.255.0.5/32 dev lo;
+        ip route del default dev eth0 2>/dev/null;
+        echo 1 > /proc/sys/net/ipv4/ip_forward; echo 100000 > /proc/sys/net/mpls/platform_labels;
+        exec with-bfdd4r ospfd"
+    r6:
+      kind: linux
+      image: ospfv2:latest
+      binds: [r6:/etc/ospfv2]
+      entrypoint: sh
+      cmd: >-
+        -c "for i in eth1 eth2 eth3; do until ip link show $i >/dev/null 2>&1; do sleep 0.2; done; done;
+        ip addr add 10.0.126.6/24 dev eth1; ip addr add 10.0.56.2/30 dev eth2; ip addr add 10.0.67.1/30 dev eth3; ip addr add 10.255.0.6/32 dev lo;
+        ip route del default dev eth0 2>/dev/null;
+        echo 1 > /proc/sys/net/ipv4/ip_forward; echo 100000 > /proc/sys/net/mpls/platform_labels;
+        exec with-bfdd4r ospfd"
+    f1:
+      kind: linux
+      image: quay.io/frrouting/frr:10.2.1
+      binds: [f1:/etc/frr]
+      exec:
+        - sh -c "ip route del default dev eth0 2>/dev/null || true"
+        - sysctl -qw net.mpls.platform_labels=100000 net.mpls.conf.eth1.input=1 net.mpls.conf.eth2.input=1
+    # The simulator, on the ospfv2 image, told apart by its command and its
+    # label.
+    s1:
+      kind: linux
+      image: ospfv2:latest
+      labels: { routescope.protocols: ospf, routescope.kind: ospfv2-sim }
+      binds: [s1:/lab]
+      entrypoint: sh
+      cmd: >-
+        -c "until ip link show eth1 >/dev/null 2>&1; do sleep 0.2; done;
+        ip addr add 10.0.39.2/30 dev eth1; ip route del default dev eth0 2>/dev/null;
+        exec ospfv2 run /lab/sim.yml --web 0.0.0.0:8080 --log /tmp/ospfv2.log"
+    # N's bridge. A port taken down here takes the carrier from the router
+    # on its other end; a port taken out of the bridge leaves the carrier
+    # and stops the traffic, which only BFD or the dead interval sees.
+    sw:
+      kind: linux
+      image: ospfv2:latest
+      labels: { routescope.protocols: "" }
+      entrypoint: sh
+      cmd: >-
+        -c "for i in eth1 eth2 eth3; do until ip link show $i >/dev/null 2>&1; do sleep 0.2; done; done;
+        ip link add br0 type bridge; for i in eth1 eth2 eth3; do ip link set $i master br0; done;
+        ip link set br0 up; exec sleep infinity"
+  # The link to s1 is 1500: the simulator always says 1500, and a neighbor
+  # saying more would stop the database exchange.
+  links:
+    - endpoints: ["r1:eth1", "sw:eth1"]
+    - endpoints: ["r2:eth1", "sw:eth2"]
+    - endpoints: ["r6:eth1", "sw:eth3"]
+    - endpoints: ["r1:eth2", "f1:eth1"]
+    - endpoints: ["r2:eth2", "r3:eth1"]
+    - endpoints: ["r2:eth3", "r5:eth3"]
+    - endpoints: ["r3:eth2", "r4:eth1"]
+    - { endpoints: ["r3:eth3", "s1:eth1"], mtu: 1500 }
+    - endpoints: ["r4:eth2", "r5:eth1"]
+    - endpoints: ["r5:eth2", "r6:eth2"]
+    - endpoints: ["r6:eth3", "f1:eth2"]

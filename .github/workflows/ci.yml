@@ -226,6 +226,32 @@ jobs:
       - run: test/lab/pull.sh quay.io/frrouting/frr:10.2.1
       - run: test/lab/sr_test.sh
 
+  # TI-LFA: routescope/labs/ospf-tilfa, six ospfd routers and FRR in a
+  # ring, a broadcast network, the simulator (test/lab/ti_lfa_test.sh, step
+  # 6 of docs/design/ti-lfa.md). The runner's kernel needs MPLS loaded.
+  ti_lfa:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      # bfd4r is a path dependency (../bfd4r in the Gemfile, a build
+      # context for the image), so it goes beside this repository.
+      - uses: actions/checkout@v4
+        with:
+          repository: jeanmichel-gh/bfd4r
+          path: bfd4r
+          persist-credentials: false
+      - run: mv bfd4r ../bfd4r
+      # The gate reads the routers' JSON with Ruby (test/lab/ti_lfa_repairs.rb).
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: '3.3'
+      - run: sudo modprobe mpls_router && sudo modprobe mpls_iptunnel && test -e /proc/sys/net/mpls/platform_labels
+      - run: bash -c "$(curl -sL https://get.containerlab.dev)"
+      - run: test/lab/pull.sh quay.io/frrouting/frr:10.2.1
+      - run: test/lab/ti_lfa_test.sh
+
   # The BGP labs: three iBGP speakers in one AS (FRR, FRR, BIRD), then an
   # OSPF domain redistributed into BGP and carried into that AS.
   bgp:

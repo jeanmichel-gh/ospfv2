@@ -1,0 +1,16 @@
+# s1 in the TI-LFA lab: the simulator, on a point-to-point link to r3,
+# and t1, a simulated router behind it with a Node-SID. See
+# ../ospf-tilfa.clab.yml and ../ABOUT.md.
+simulator:
+  router_id: 10.255.0.9
+  interface: 10.0.39.2/30
+  network_type: p2p
+  hello_interval: 1
+  dead_interval: 4
+segment_routing:
+  srgb: { start: 30000, size: 1000 }
+  srlb: { start: 15900, size: 100 }
+routers:
+  - { name: t1, id: 10.255.0.10, sid: 10 }
+links:
+  - { from: sim, to: t1, metric: 10 }

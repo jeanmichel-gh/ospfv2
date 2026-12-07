@@ -299,6 +299,28 @@ sudo containerlab tools netem set -n clab-ospf-bfd-ospfd -i eth1 --loss 0
 
 `test/lab/bfd_test.sh` runs the whole check from `~/ospfv2`: it replaces a running `ospf-bfd` lab.
 
+## The TI-LFA lab
+
+Six ospfd routers and FRR in a ring, the link from r1 to r2 a broadcast network with r6 on it, and the simulator behind r3: TI-LFA (RFC 9855) on real routers. Its `ABOUT.md` gives the repairs and what each failover lost. Make the lab once:
+
+```sh
+# in the VM
+docker pull quay.io/frrouting/frr:10.2.1
+routescope-labs install ospfv2/ospf-tilfa
+```
+
+Then start it from routescope's lab menu. Look at r1's repairs, and take its carrier away:
+
+```sh
+# in the VM
+docker exec clab-ospf-tilfa-r1 ospf-cli -c 'show ospf backup coverage'
+docker exec clab-ospf-tilfa-r1 ip route show 10.255.0.3          # the route, and its backup at metric 120
+docker exec clab-ospf-tilfa-sw ip link set eth1 down             # r1's port on N: r1 loses carrier
+docker exec clab-ospf-tilfa-sw ip link set eth1 up
+```
+
+`test/lab/ti_lfa_test.sh` runs the whole check from `~/ospfv2`: it replaces a running `ospf-tilfa` lab.
+
 ## The BGP labs
 
 Three containerlab labs with BGP, from FRR and BIRD images (FRR: `docker pull quay.io/frrouting/frr:10.2.1`; BIRD and ospfv2: built in `~/ospfv2` as above).
