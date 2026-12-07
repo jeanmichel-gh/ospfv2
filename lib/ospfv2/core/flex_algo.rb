@@ -3,6 +3,7 @@
 require_relative 'addr'
 require_relative 'router_information'
 require_relative 'validation'
+require_relative 'spf'
 
 module OSPFv2
   module Core
@@ -40,8 +41,13 @@ module OSPFv2
         @policy = policy
       end
 
+      # The winning FAD of each algorithm ospfd takes part in, after rows:
+      # { N => RouterInformation::Fad }.
+      attr_reader :definitions
+
       # { N => row }, a row as show.flex_algo gives it.
       def rows
+        @definitions = {}
         fads, findings = received
         @config.sort.to_h do |n, c|
           row = { area: Addr.to_s(@area), algorithm: n, configured: true }
@@ -57,6 +63,7 @@ module OSPFv2
           if winner && why
             found += [Validation.finding(:fad_unsupported, "#{Addr.to_s(winner[:router_id])} flex-algo #{n}", why).to_hash]
           end
+          @definitions[n] = winner[:fad] if why.nil?
           [n, row.merge(participating: why.nil?, reason: why, winner: winner && winner_fields(winner),
                         candidates: cands.map { { router_id: Addr.to_s(_1[:router_id]), priority: _1[:fad].priority } },
                         findings: found)]
@@ -72,6 +79,18 @@ module OSPFv2
         subs << RI::FadIncludeAllAdminGroup.new(groups: d[:include_all]) unless d[:include_all].empty?
         subs << RI::FadExcludeSrlg.new(srlgs: d[:exclude_srlg]) unless d[:exclude_srlg].empty?
         RI::Fad.new(algorithm: n, metric_type: d[:metric_type], calc_type: 0, priority: d[:priority], subs: subs)
+      end
+
+      # The calculation's view of +fad+ for algorithm +n+ (Spf::Algorithm):
+      # its metric type and rules, the routers taking part (Integers), and
+      # their links' attributes, { router ID => { link key => attributes } }.
+      def self.algorithm(n, fad, participants:, attributes:)
+        groups = ->(klass) { fad.sub(klass)&.groups || [] }
+        Spf::Algorithm.new(number: n, metric_type: fad.metric_type, exclude_any: groups.(RI::FadExcludeAdminGroup),
+                           include_any: groups.(RI::FadIncludeAnyAdminGroup),
+                           include_all: groups.(RI::FadIncludeAllAdminGroup),
+                           exclude_srlg: fad.sub(RI::FadExcludeSrlg)&.srlgs || [],
+                           participants: participants, attributes: attributes)
       end
 
       private

@@ -131,6 +131,31 @@ module OSPFv2
         Calculation.new(Addr.to_i(router_id), areas, externals, max_paths).run
       end
 
+      # A flexible algorithm's tree in one area (RFC 9350 section 13;
+      # docs/design/flex-algo.md, "Calculation"): the winning FAD's
+      # metric type and rules, the routers that list +number+ in
+      # SR-Algorithm (+participants+, router IDs as Integers), and each
+      # router's link attributes, { router ID => { [link type, link ID,
+      # link data] => { affinity:, srlg:, delay: { min: }, te_metric: } } }
+      # as LinkAttributes reads them.
+      Algorithm = Struct.new(:number, :metric_type, :exclude_any, :include_any, :include_all, :exclude_srlg,
+                             :participants, :attributes, keyword_init: true) do
+        def constrained? = [exclude_any, include_any, include_all, exclude_srlg].any? { !_1.empty? }
+      end
+
+      # What Spf.flex gives: the intra-area routes of the tree, the links
+      # pruned, [router ID, RouterLink, rule], and the vertices reached.
+      FlexTable = Struct.new(:routes, :pruned, :reached, keyword_init: true)
+
+      # RFC 9350 section 13.1: a path metric past 32 bits is 0xFFFFFFFF.
+      MAX_FLEX_METRIC = 0xFFFF_FFFF
+
+      # Only intra-area routes: inter-area and external prefixes wait for
+      # the M flag (step 9). The routes feed the label table only.
+      def self.flex(router_id:, area:, algorithm:, max_paths: 16)
+        Calculation.new(Addr.to_i(router_id), [area], [], max_paths, algorithm: algorithm).run_flex
+      end
+
       # A binary heap of [key, value], smallest key first.
       class Heap
         def initialize
@@ -175,7 +200,9 @@ module OSPFv2
       class Calculation
         Vertex = Struct.new(:id, :lsa, :dist, :next_hops, :parents)
 
-        def initialize(root, areas, externals, max_paths)
+        def initialize(root, areas, externals, max_paths, algorithm: nil)
+          @algorithm = algorithm
+          @pruned = []
           @root = root
           @areas = areas
           @externals = externals
@@ -204,6 +231,16 @@ module OSPFv2
           @routes.each_value { |r| finish(r) }
           @routers.each_value { |r| finish(r) }
           Table.new(routes: @routes, routers: @routers, stats: @stats, reached: @reached)
+        end
+
+        # See Spf.flex: one area's tree, under the algorithm.
+        def run_flex
+          @attached = []
+          @backbone_routers = 0
+          @transit_capable = {}
+          @areas.each { |a| intra_area(a) }
+          @routes.each_value { |r| finish(r) }
+          FlexTable.new(routes: @routes, pruned: @pruned.uniq, reached: @reached)
         end
 
         # See Spf.links.
@@ -237,7 +274,7 @@ module OSPFv2
             router_entry(area, v) if v.id[0] == :router && v.id[1] != @root
             each_transit_link(db, v) do |w_id, w_lsa, cost, link|
               next if tree.key?(w_id)
-              d = v.dist + cost
+              d = add_cost(v.dist, cost)
               c = cand[w_id]
               next if c && d > c.dist
               hops = next_hops(area, v, w_id, w_lsa, link)
@@ -306,7 +343,9 @@ module OSPFv2
         end
 
         # Yields each vertex W that V links to and that links back to V
-        # (the two-way check), with the cost and V's link.
+        # (the two-way check), with the cost and V's link. Under an
+        # algorithm, a router that does not take part is no vertex, and a
+        # link its rules prune is no edge (flex_cost).
         def each_transit_link(db, v)
           if v.id[0] == :router
             links = router_links(v.lsa) or return
@@ -314,12 +353,14 @@ module OSPFv2
               case link.type
               when 1, 4 # point-to-point, virtual link
                 w = db.router(link.id)
-                next unless w && links_back?(w, v.id, link.type)
-                yield [:router, link.id], w, link.metric, link
+                next unless w && links_back?(w, v.id, link.type) && taking_part?(link.id)
+                cost = flex_cost(v, link) or next
+                yield [:router, link.id], w, cost, link
               when 2 # transit network; link id is the DR's address
                 w = db.network(link.id)
                 next unless w && links_back?(w, v.id)
-                yield [:network, link.id], w, link.metric, link
+                cost = flex_cost(v, link) or next
+                yield [:network, link.id], w, cost, link
               end
             end
           else
@@ -327,11 +368,50 @@ module OSPFv2
             _, attached = parts
             attached.uniq.each do |rid|
               w = db.router(rid)
-              next unless w && links_back?(w, v.id)
+              next unless w && links_back?(w, v.id) && taking_part?(rid)
               yield [:router, rid], w, 0, nil
             end
           end
         end
+
+        # ---- RFC 9350 section 13: an algorithm's nodes and links ----
+
+        # A router is a vertex of the algorithm's tree only if it lists the
+        # algorithm: SR "MUST use such pruning". We always take part.
+        def taking_part?(rid) = @algorithm.nil? || rid == @root || @algorithm.participants.include?(rid)
+
+        # The cost of +link+ out of router V under the algorithm, or nil
+        # when a rule prunes it. Section 13's rules, in order: exclude
+        # admin groups, exclude SRLGs, include-any, include-all, then a
+        # metric the FAD needs that the link does not send ("A metric of
+        # value 0 MUST NOT be assumed"). A virtual link has no extended
+        # link LSA, so no attributes: pruned under any rule or a metric
+        # other than the IGP's. Without an algorithm, the router-LSA's.
+        def flex_cost(v, link)
+          a = @algorithm or return link.metric
+          attrs = a.attributes.dig(v.id[1], [link.type, link.id, link.data]) || {}
+          colors = attrs[:affinity] || []
+          metric = case a.metric_type
+                   when 0 then link.metric
+                   when 1 then attrs.dig(:delay, :min)
+                   when 2 then attrs[:te_metric]
+                   end
+          rule = if link.type == 4 && (a.constrained? || a.metric_type != 0) then :virtual_link
+                 elsif colors.intersect?(a.exclude_any) then :exclude_any
+                 elsif (attrs[:srlg] || []).intersect?(a.exclude_srlg) then :exclude_srlg
+                 elsif !a.include_any.empty? && !colors.intersect?(a.include_any) then :include_any
+                 elsif !(a.include_all - colors).empty? then :include_all
+                 elsif metric.nil? then :no_metric
+                 end
+          return metric unless rule
+          @pruned << [v.id[1], link, rule]
+          nil
+        end
+
+        # Path costs: algorithm 0's as RFC 2328 adds them; an algorithm's
+        # clamped at 0xFFFFFFFF (RFC 9350 section 13.1). A delay of 2^24 - 1
+        # or a TE metric of 2^32 - 1 is still a cost: a last resort (15.3).
+        def add_cost(a, b) = @algorithm ? [a + b, MAX_FLEX_METRIC].min : a + b
 
         def links_back?(w_lsa, v_id, type = 1)
           kind, id = v_id
@@ -402,7 +482,7 @@ module OSPFv2
                      else
                        v.next_hops
                      end
-              add_intra(area, l.id & l.data, len, v.dist + l.metric, hops, v.id[1])
+              add_intra(area, l.id & l.data, len, add_cost(v.dist, l.metric), hops, v.id[1])
             end
           end
         end

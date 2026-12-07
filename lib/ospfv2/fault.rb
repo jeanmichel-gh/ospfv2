@@ -181,4 +181,5 @@ module OSPFv2
 end
 
 require_relative 'fault/ti_lfa'
+require_relative 'fault/flex_algo'
 require_relative 'fault/behaviours'

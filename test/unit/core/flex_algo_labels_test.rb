@@ -1,0 +1,124 @@
+# frozen_string_literal: true
+
+require 'test/unit'
+require 'ospfv2/core'
+require 'ospfv2/fib'
+require 'support/core_lab'
+
+# A flexible algorithm's label table, on running instances over the
+# in-memory kernel (docs/design/flex-algo.md, step 5, "Labels and
+# forwarding"; RFC 9350 section 14.1).
+#
+#   a --1-- b --1-- d     b to d is red, both ways; d's FAD for 128
+#   |               |     excludes red. a reaches d by b in algorithm 0,
+#   +--5--- c --5---+     by c in 128.
+#
+# Router i (a 0 to d 3) has SRGB 16000 + 1000 i, size 1000, index i + 1
+# for algorithm 0 and 101 + i for 128. The FIB installs a's.
+class TestCoreFlexAlgoLabels < Test::Unit::TestCase
+  include OSPFv2
+  include OSPFv2::Core
+  A = ->(s) { Addr.to_i(s) }
+  K = 128
+  RED = 1
+  FAD = { metric_type: 0, priority: 100, exclude_any: [RED], include_any: [], include_all: [], exclude_srlg: [] }.freeze
+
+  def p2p(cost) = { type: :p2p, cost: cost }
+
+  def setup
+    @lab = CoreLab.new
+    ab, ac, bd, cd = Array.new(4) { @lab.segment }
+    @a = @lab.router('1.1.1.1', [ab, '10.0.12.1/30', p2p(1)], [ac, '10.0.13.1/30', p2p(5)], [:passive, '1.1.1.1/32'])
+    @b = @lab.router('2.2.2.2', [ab, '10.0.12.2/30', p2p(1)], [bd, '10.0.24.1/30', p2p(1)], [:passive, '2.2.2.2/32'])
+    @c = @lab.router('3.3.3.3', [ac, '10.0.13.2/30', p2p(5)], [cd, '10.0.34.1/30', p2p(5)], [:passive, '3.3.3.3/32'])
+    @d = @lab.router('4.4.4.4', [bd, '10.0.24.2/30', p2p(1)], [cd, '10.0.34.2/30', p2p(5)], [:passive, '4.4.4.4/32'])
+    @all = [@a, @b, @c, @d]
+    @all.each { _1.opaque = true }
+    @kernel = Fib::Memory.new
+    @fib = Fib::Manager.new(loop: @lab.loop, backend: @kernel, reconcile: 3600)
+  end
+
+  # Router +r+, number +i+: SR with 128, its links' attributes.
+  def sr(r, i, attributes: {}, index: 101 + i, definition: nil)
+    r.segment_routing = { srgb: [16_000 + (1000 * i), 1000], srlb: [15_000, 1000], index: i + 1,
+                          link_attributes: attributes,
+                          flex_algo: { K => { participate: true, index: index, definition: definition } } }
+  end
+
+  def converge(b_index: 102, b_base_index: 2)
+    sr(@a, 0)
+    sr(@b, 1, attributes: { 'eth1' => { affinity: [RED] } }, index: b_index)
+    @b.segment_routing = @b.segment_routing.merge(index: b_base_index)
+    sr(@c, 2)
+    sr(@d, 3, attributes: { 'eth0' => { affinity: [RED] } }, definition: FAD)
+    @fib.attach(@a)
+    @lab.start
+    assert @lab.run_until(120) { @kernel.labels.key?(16_104) && @kernel.labels.key?(16_004) }
+    @lab.advance(10)
+  end
+
+  def labels_s = @kernel.dump_labels.map(&:to_s).sort
+  def row = @a.flex_algo(0)[K]
+
+  def test_a_label_table_per_algorithm
+    converge
+    assert_include labels_s, 'label 16004 swap 17004 via 10.0.12.2 dev eth0', "algorithm 0: d by b, b's block"
+    assert_include labels_s, 'label 16104 swap 18104 via 10.0.13.2 dev eth1', "128: d by c, c's block, 128's index"
+    assert_include labels_s, 'label 16102 pop via 10.0.12.2 dev eth0', 'b sent its own SID: PHP'
+    assert_include labels_s, 'label 16103 pop via 10.0.13.2 dev eth1'
+    e = @a.sr_labels.entries
+    assert_equal [0, K, K], [e[16_004].algorithm, e[16_104].algorithm, e[16_102].algorithm]
+    assert_equal({ ['eth0', A['10.0.12.2']] => 17_004 }, @a.sr_labels.out_labels['4.4.4.4/32'],
+                 "the IP route pushes algorithm 0's label alone")
+    assert_equal ['eth0'], @a.routes[[A['4.4.4.4'], 32]].next_hops.map(&:interface), 'IP stays on algorithm 0'
+
+    # 5 and 5, then d's loopback's cost, 10, as for algorithm 0.
+    d = row[:routes].find { _1[:prefix] == '4.4.4.4/32' }
+    assert_equal({ prefix: '4.4.4.4/32', metric: 20, index: 104, label: 16_104,
+                   next_hops: [{ interface: 'eth1', address: '10.0.13.2' }] }, d)
+    assert_equal [['2.2.2.2', '4.4.4.4', 'exclude_any'], ['4.4.4.4', '2.2.2.2', 'exclude_any']],
+                 row[:pruned].map { _1.values_at(:router_id, :link_id, :rule) }.sort
+  end
+
+  # RFC 9350 section 14.1: no path in 128, no label route; the packet
+  # is dropped. Algorithm 0's label and the IP route stay.
+  def test_a_label_withdrawn_when_its_prefix_is_cut_off
+    converge
+    sr(@c, 2, attributes: { 'eth1' => { affinity: [RED] } })
+    assert @lab.run_until(60) { !@kernel.labels.key?(16_104) }
+    assert @kernel.labels.key?(16_004)
+    assert @a.routes.key?([A['4.4.4.4'], 32])
+    refute(row[:routes].any? { _1[:prefix] == '4.4.4.4/32' })
+    sr(@c, 2)
+    assert @lab.run_until(60) { @kernel.labels.key?(16_104) }, 'back with the color gone'
+  end
+
+  # A router with a SID for 128 and none for algorithm 0: its own SID
+  # for 128 decides the out-label, so PHP, not its block.
+  def test_the_next_hops_own_sid_for_the_algorithm
+    converge(b_base_index: nil)
+    assert_equal [:php, [3]], [@a.sr_labels.entries[16_102].op, @a.sr_labels.entries[16_102].next_hops.map { _1[:out_label] }]
+    refute @a.sr_labels.entries.key?(16_002)
+  end
+
+  # An index algorithm 0's table already has: prefix_sid_duplicate, and
+  # algorithm 0 keeps it.
+  def test_an_index_used_by_algorithm_0
+    converge(b_index: 3)
+    assert_equal 0, @a.sr_labels.entries[16_003].algorithm
+    assert_equal '3.3.3.3/32', @a.sr_labels.entries[16_003].fec
+    f = @a.sr_labels.findings.find { _1[:name] == 'prefix_sid_duplicate' }
+    assert_match(/algorithm 128: the Prefix-SID of 2\.2\.2\.2\/32, already algorithm 0's/, f[:detail])
+  end
+
+  # TI-LFA per algorithm waits (step 10): a flex-algo label takes no
+  # backup, algorithm 0's does.
+  def test_no_backup_for_an_algorithm_label
+    converge
+    @a.ti_lfa = { interfaces: { 'eth0' => :link } }
+    backups = @a.ti_lfa_backups.labels
+    assert backups.key?(16_004)
+    refute backups.key?(16_104)
+    refute backups.key?(16_102)
+  end
+end

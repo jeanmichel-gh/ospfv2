@@ -22,6 +22,15 @@ module OSPFv2
     # A prefix of ours gets a label only with NP set. Each Adj-SID of ours
     # pops toward its neighbor (RFC 8660 section 2.11).
     #
+    # Then each flexible algorithm ospfd takes part in, in order
+    # (docs/design/flex-algo.md, "Labels and forwarding"; RFC 9350
+    # section 14.1): the same, from the algorithm's tree in each area
+    # (Instance#flex_trees) and the Prefix-SIDs for that algorithm. A
+    # prefix with no path or no SID in it gets no label route, so its
+    # label is dropped. No Adj-SID entries: they are algorithm 0's. An
+    # index a table built before already uses is prefix_sid_duplicate,
+    # and the first table keeps it.
+    #
     # Only routers SPF reaches count (RFC 5250 section 3.1). A finding is
     # an OSPFv2::Validation finding, acted on under the receive policy;
     # what cannot be computed but breaks no clause is a problem.
@@ -33,14 +42,21 @@ module OSPFv2
 
       # One in-label: +op+ :swap, :php (every next hop pops) or :pop;
       # +kind+ :prefix_sid or :adj_sid; +fec+ the prefix, or the neighbor's
-      # router ID; +next_hops+ [{ interface:, address:, out_label: }].
-      Entry = Struct.new(:label, :op, :kind, :fec, :next_hops, keyword_init: true)
+      # router ID; +next_hops+ [{ interface:, address:, out_label: }];
+      # +algorithm+ 0, or the flexible algorithm the label is for.
+      Entry = Struct.new(:label, :op, :kind, :fec, :next_hops, :algorithm, keyword_init: true) do
+        def initialize(algorithm: 0, **rest) = super
+      end
 
       # A router's SR state in an area: +srgb+ and +srlb+ [[first, size]],
       # +algorithms+, its Node-SID +index+ on +prefix+, or nil.
       Node = Struct.new(:area, :router_id, :srgb, :srlb, :algorithms, :index, :prefix, :self, keyword_init: true)
 
       attr_reader :entries, :out_labels, :sids, :nodes, :findings, :problems
+
+      # Each flexible algorithm's Prefix-SIDs: { [N, "p/len"] => { index:, label: } },
+      # label nil when no label route was made.
+      attr_reader :flex_sids
 
       # RFC 8660 section 2.4: index I across the ranges [[first, size]],
       # "label = I - temp + Ll(j)"; nil past the end.
@@ -67,6 +83,7 @@ module OSPFv2
         @problems = []
         @xp = {}
         @ri = {}
+        @flex_sids = {}
       end
 
       def build
@@ -90,8 +107,48 @@ module OSPFv2
           next problem("#{r.dest_s}: index #{index} is past our SRGB") unless label
           prefix_entry(r, @sids[r.dest_s], label)
         end
+        taken = by_index.keys.to_h { [_1, 0] }
+        flex_tables(own, taken)
         adj_entries
         self
+      end
+
+      # Each algorithm's table, in algorithm order. +taken+: index =>
+      # the algorithm whose table has it.
+      def flex_tables(own, taken)
+        trees = @i.respond_to?(:flex_trees) ? @i.flex_trees : {}
+        trees.keys.map(&:last).uniq.sort.each do |n|
+          # A prefix in several areas' trees: the lowest area's (RFC 2328 11).
+          routes = {}
+          trees.select { |(_, k), _| k == n }.sort_by { |(aid, _), _| aid }.each do |(aid, _), t|
+            t.routes.each_value { |r| routes[r.dest_s] ||= [aid, r] }
+          end
+          by_index = Hash.new { |h, k| h[k] = [] }
+          routes.each do |dest, (aid, r)|
+            s = sid_of(aid, Addr.to_s(r.advr), dest, n) or next
+            by_index[s[:sid]] << [r, { index: s[:sid], flags: s[:flags], advr: Addr.to_s(r.advr) }]
+          end
+          by_index.each do |index, list|
+            names = list.map { _1.first.dest_s }.sort
+            if list.size > 1
+              found(Validation.finding(:prefix_sid_duplicate, "index #{index}",
+                                       "algorithm #{n}: the Prefix-SID of #{names.join(' and ')}; both left out"))
+              next
+            end
+            r, sid = list.first
+            if taken.key?(index)
+              found(Validation.finding(:prefix_sid_duplicate, "index #{index}",
+                                       "algorithm #{n}: the Prefix-SID of #{r.dest_s}, already algorithm #{taken[index]}'s; left out"))
+              next
+            end
+            taken[index] = n
+            label = SrLabels.label_at(own, index)
+            @flex_sids[[n, r.dest_s]] = { index: index, label: nil }
+            next problem("algorithm #{n}: #{r.dest_s}: index #{index} is past our SRGB") unless label
+            e = prefix_entry(r, sid, label, algorithm: n)
+            @flex_sids[[n, r.dest_s]][:label] = label if e
+          end
+        end
       end
 
       # The out-label for +route+'s next hop +hop+ (Spf::NextHop), or nil.
@@ -143,36 +200,40 @@ module OSPFv2
         { index: s[:sid], flags: s[:flags], advr: advr }
       end
 
-      # An algorithm 0 index +advr+ gives +dest+ in area +aid+, or nil.
-      def sid_of(aid, advr, dest)
+      # An index +advr+ gives +dest+ for +algorithm+ in area +aid+, or nil.
+      def sid_of(aid, advr, dest, algorithm = 0)
         p = @xp.dig(aid, advr, :prefixes, dest) or return nil
-        p[:sids].find { _1[:algorithm].zero? && !_1[:flags].anybits?(ExtendedPrefix::PrefixSid::V) }
+        p[:sids].find { _1[:algorithm] == algorithm && !_1[:flags].anybits?(ExtendedPrefix::PrefixSid::V) }
       end
 
-      def prefix_entry(r, sid, label)
+      # The label route for +r+'s SID, or nil. Algorithm 0's out-labels
+      # also go on the IP route; an algorithm's, only on its label route.
+      def prefix_entry(r, sid, label, algorithm: 0)
         if Addr.to_i(sid[:advr]) == @me
-          @entries[label] = Entry.new(label: label, op: :pop, kind: :prefix_sid, fec: r.dest_s, next_hops: []) if sid[:flags].anybits?(NP)
-          return
+          return nil unless sid[:flags].anybits?(NP)
+          return @entries[label] = Entry.new(label: label, op: :pop, kind: :prefix_sid, fec: r.dest_s, next_hops: [],
+                                             algorithm: algorithm)
         end
         hops = r.next_hops.filter_map do |h|
-          out = out_for(r, h, sid)
+          out = out_for(r, h, sid, algorithm)
           next unless out
-          (@out_labels[r.dest_s] ||= {})[[h.interface, h.gateway]] = out
+          (@out_labels[r.dest_s] ||= {})[[h.interface, h.gateway]] = out if algorithm.zero?
           { interface: h.interface, address: h.gateway && Addr.to_s(h.gateway), out_label: out }
         end
-        return if hops.empty?
+        return nil if hops.empty?
         op = hops.all? { _1[:out_label] == IMPLICIT_NULL } ? :php : :swap
-        @entries[label] = Entry.new(label: label, op: op, kind: :prefix_sid, fec: r.dest_s, next_hops: hops)
+        @entries[label] = Entry.new(label: label, op: op, kind: :prefix_sid, fec: r.dest_s, next_hops: hops,
+                                    algorithm: algorithm)
       end
 
-      def out_for(r, hop, sid)
+      def out_for(r, hop, sid, algorithm = 0)
         return nil unless hop.gateway
         iface = @i.interfaces[hop.interface] or return nil
         nbr = iface.neighbors.each_value.find { _1.address == hop.gateway }
         return problem("#{r.dest_s}: no neighbor at #{Addr.to_s(hop.gateway)}; that next hop gets no label") unless nbr
         rid = Addr.to_s(nbr.router_id)
         aid = iface.area.id
-        if (theirs = sid_of(aid, rid, r.dest_s))
+        if (theirs = sid_of(aid, rid, r.dest_s, algorithm))
           return IMPLICIT_NULL unless theirs[:flags].anybits?(NP)
           return EXPLICIT_NULL if theirs[:flags].anybits?(E)
         end

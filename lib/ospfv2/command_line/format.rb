@@ -555,15 +555,18 @@ module OSPFv2
         out.join("\n")
       end
 
-      # "show mpls label": one line per next hop.
+      # "show mpls label": one line per next hop. Algo: 0, or the
+      # flexible algorithm the label is for.
       def labels(rows)
         return 'No labels' if rows.empty?
-        out = [format('%-8s %-6s %-11s %-19s %-10s %-15s %s', 'Label', 'Op', 'Kind', 'FEC', 'Interface', 'Next hop', 'Out')]
+        out = [format('%-8s %-6s %-11s %-5s %-19s %-10s %-15s %s', 'Label', 'Op', 'Kind', 'Algo', 'FEC', 'Interface',
+                      'Next hop', 'Out')]
         rows.each do |r|
           hops = r['next_hops'].empty? ? [{}] : r['next_hops']
           hops.each_with_index do |h, i|
-            out << format('%-8s %-6s %-11s %-19s %-10s %-15s %s', i.zero? ? r['label'] : '', i.zero? ? r['op'] : '',
-                          i.zero? ? r['kind'] : '', i.zero? ? r['fec'] : '', h['interface'] || '-', h['address'] || '-',
+            out << format('%-8s %-6s %-11s %-5s %-19s %-10s %-15s %s', i.zero? ? r['label'] : '', i.zero? ? r['op'] : '',
+                          i.zero? ? r['kind'] : '', i.zero? ? r['algorithm'] || 0 : '', i.zero? ? r['fec'] : '',
+                          h['interface'] || '-', h['address'] || '-',
                           h['label'] == 3 ? 'pop' : (h['label'] || '-'))
           end
         end
@@ -592,9 +595,21 @@ module OSPFv2
                    "flags #{list_or_dash(w['flags'])}"
             out << "  Candidates #{r['candidates'].map { "#{_1['router_id']} (#{_1['priority']})" }.join(', ')}"
           end
+          flex_paths(r, out)
           r['findings'].each { |f| out << "  Finding: #{f['subject']}: #{f['detail']}" }
         end
         out.join("\n")
+      end
+
+      # An algorithm's routes, each with its label, and its pruned links.
+      def flex_paths(r, out)
+        (r['routes'] || []).each do |x|
+          hops = x['next_hops'].map { [_1['address'], _1['interface']].compact.join(' ') }.join(', ')
+          out << "  Route #{x['prefix']} metric #{x['metric']}, index #{x['index']}, label #{x['label'] || '-'}, via #{hops}"
+        end
+        (r['pruned'] || []).each do |x|
+          out << "  Pruned #{x['router_id']} #{x['link_type']} link #{x['link_id']} data #{x['link_data']}: #{x['rule']}"
+        end
       end
 
       # "show ip ospf flex-algo": the same, by area.
@@ -615,6 +630,7 @@ module OSPFv2
                      "flags #{list_or_dash(w['flags'])}"
               out << "  FADs from #{r['candidates'].map { "#{_1['router_id']} (priority #{_1['priority']})" }.join(', ')}"
             end
+            flex_paths(r, out)
             r['findings'].each { |f| out << "  Finding: #{f['subject']}: #{f['detail']}" }
           end
         end
