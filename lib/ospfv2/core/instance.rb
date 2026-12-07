@@ -370,7 +370,7 @@ module OSPFv2
       # backup's next hop or labels changed, which the FIB installs.
       def compute_backups
         on = @ti_lfa && @sr_labels && !@ti_lfa[:interfaces].empty?
-        @ti_lfa_backups = on ? TiLfa::Backups.new(self, **@ti_lfa).compute : nil
+        @ti_lfa_backups = on ? TiLfa::Backups.new(self, **@ti_lfa, previous: @ti_lfa_backups).compute : nil
         routes = @ti_lfa_backups&.installable
         changed = routes != @ti_lfa_routes
         @ti_lfa_routes = routes
@@ -391,7 +391,7 @@ module OSPFv2
         reasons = s[:unprotected].map { |k, v| "#{v} #{k}" }
         "#{s[:interface]} #{s[:neighbor] || "network #{s[:network]}"}#{s[:mode] == 'node' ? ' (node)' : ''}: " \
           "#{s[:protected]} protected, #{s[:ecmp]} ecmp#{s[:fallback].positive? ? ", #{s[:fallback]} fallback" : ''}" \
-          "#{reasons.empty? ? '' : ", unprotected #{reasons.join(', ')}"}"
+          "#{reasons.empty? ? '' : ", unprotected #{reasons.join(', ')}"}#{s[:held] ? ', held until SPF' : ''}"
       end
 
       def schedule_labels

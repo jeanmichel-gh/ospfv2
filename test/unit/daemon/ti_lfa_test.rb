@@ -236,6 +236,40 @@ class TestDaemonTiLfa < Test::Unit::TestCase
     assert_equal ['eth2'], label[:next_hops].map { _1[:interface] }, 'the label route too'
   end
 
+  # eth1 loses carrier right after another change
+  # (docs/design/ti-lfa-held-backups.md). The change put SPF in the RFC
+  # 8405 back-off's long wait, and our router-LSA within MinLSInterval
+  # (RFC 2328 section 12.4) of its last origination. The route to
+  # 2.2.2.2 stays on eth1 until SPF runs, 5 s later, and its backup stays
+  # in the kernel all that time. Then SPF moves the route to eth2 and the
+  # backup goes.
+  def test_carrier_loss_in_the_long_wait_keeps_the_backup
+    daemon(BASE + TI_LFA)
+    assert_empty @d.configure(['set protocols ospf area 0 interface eth2 metric 11'])
+    assert @d.commit[:ok]
+    spf = @d.instance.spf
+    assert @loop.run_until(5) { spf.state == :long_wait && !spf.pending? }, spf.state.inspect
+    held = backup_route.next_hops
+    assert_equal [['eth2', Core::Addr.to_i('10.0.13.2'), 18_002]], held
+    @system.carrier('eth1', false)
+    to_b = -> { kernel[[Core::Addr.to_i('2.2.2.2'), 32, 20]]&.next_hops }
+    assert @loop.run_until(1) { !@d.instance.interfaces.key?('eth1') }
+    @loop.advance(1)
+    assert spf.pending?, 'SPF waits out the long delay'
+    assert_equal [['eth1', Core::Addr.to_i('10.0.0.2'), nil]], to_b.(), 'the route still goes out eth1'
+    assert_equal held, backup_route&.next_hops, 'its backup is still in the kernel'
+    assert_equal({ address: '10.0.13.2', interface: 'eth2', labels: [18_002], case: 'neighbor', protects: 'link',
+                   path: ['1.1.1.1', '3.3.3.3', '2.2.2.2'], p: '3.3.3.3', q: '3.3.3.3', held: true },
+                 route('2.2.2.2/32')[:backup])
+    row = @d.views.ti_lfa[:areas]['0.0.0.0'][:protecting].first
+    assert_equal ['eth1', true], row.values_at(:interface, :held)
+    ev = @loop.call { @d.instance.events.select { _1.kind == :ti_lfa } }.last
+    assert_match(/held until SPF/, ev.message)
+    assert @loop.run_until(6) { to_b.() == [['eth2', Core::Addr.to_i('10.0.13.2'), 18_002]] }, to_b.().inspect
+    assert_nil backup_route, 'SPF moved the route: nothing left to hold'
+    assert_empty @d.views.ti_lfa[:areas].values.flat_map { _1[:protecting] }
+  end
+
   # ---- step 3: node protection ----
 
   # node-protection on eth1 by commit, with no restart. 2.2.2.2's own
