@@ -1,7 +1,7 @@
 # TI-LFA step 7: inter-area and external routes
 
-Status: draft, for the owner. Step 7 of `docs/design/ti-lfa.md`. No code
-yet.
+Status: approved by the owner, 2026-12-07, with the recommended answer
+to each open question. Step 7 of `docs/design/ti-lfa.md`.
 
 ## What step 7 is
 
