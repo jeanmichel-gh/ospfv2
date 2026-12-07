@@ -568,6 +568,11 @@ next hop's `labels` a list, top first. In ospf-cli: `show ospf backup
 coverage` and `show ospf backup spf`, or `show ip ospf fast-reroute prefix-summary` and
 `show ip ospf rib`.
 
+`routescope/labs/ospf-tilfa` is the lab for TI-LFA: six ospfd routers and FRR in a ring,
+a broadcast network, and the simulator. `test/lab/ti_lfa_test.sh` is its gate: the
+repairs read back as the routers forward them, the kernel's backups, a flow through a
+lost carrier with ospfd stopped and running, BFD, and the simulator's behaviours.
+
 ### Opaque LSAs
 
 `opaque` turns on opaque LSAs (RFC 5250). It is ospfd's own statement, as FRR's

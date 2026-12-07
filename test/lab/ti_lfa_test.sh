@@ -1,0 +1,302 @@
+#!/usr/bin/env bash
+# The TI-LFA lab and its gate (docs/design/ti-lfa.md, "The lab", step 6):
+# routescope/labs/ospf-tilfa, six ospfd routers and FRR in a ring, a
+# broadcast network, the simulator behind r3.
+#
+#   repairs: r1's and r6's backups, read back as the routers forward
+#     them (test/lab/ti_lfa_repairs.rb), each RFC 9855 section 5 case the
+#     ring gives; f1's Adj-SID with B clear; r1's kernel as its show.fib.
+#   failover: a flow from r1 to r3 every 10 ms while r1's port on N loses
+#     carrier: with r1's ospfd stopped, with TI-LFA and without, so the
+#     kernel alone carries it; with ospfd running; then the port out of
+#     the bridge, carrier kept, which BFD finds.
+#   behaviours: the simulator's srgb_change, stale_lsa and flap, read at
+#     r3 and r1.
+#
+# Needs containerlab, sudo, the mpls_router and mpls_iptunnel modules,
+# FRR 10.2.1's image, and bfd4r beside this repository (../bfd4r).
+# KEEP_LAB=1 leaves the lab up. IMAGE=ospfv2:mine builds and runs that tag
+# instead of ospfv2:latest; SKIP_BUILD=1 uses it as it is. MEASURE=1
+# prints each failover's loss without holding it to a bound.
+#
+#   test/lab/ti_lfa_test.sh        from the ospfv2 folder
+set -uo pipefail
+cd "$(dirname "$0")/../.."
+
+BASE="${TI_LFA_TEST_DIR:-$(mktemp -d)}"
+IMAGE="${IMAGE:-ospfv2:latest}"
+NAME=ospf-tilfa
+HERE="$PWD"
+PASSED=0
+STEP=''
+DEPLOYED=''
+
+step() { STEP="$*"; echo; echo "=== $*"; }
+ok() { echo "  ok   $*"; PASSED=$((PASSED + 1)); }
+fail() {
+  echo "  FAIL $*"
+  local diag
+  diag="$( {
+    for n in r1 r2 r6; do
+      echo "--- $n"
+      api "$n" show.neighbors; api "$n" show.ti_lfa
+      docker exec "clab-$NAME-$n" ip route show 10.255.0.3
+      docker logs --tail 20 "clab-$NAME-$n"
+    done
+    echo "--- f1"
+    docker exec "clab-$NAME-f1" vtysh -c 'show ip ospf neighbor'
+  } 2>&1 )"
+  echo "$diag"
+  if [ -n "${GITHUB_ACTIONS:-}" ]; then
+    echo "::error title=TI-LFA lab::failed at ${STEP}: $* (after ${PASSED} passed checks)"
+    echo "::error title=TI-LFA lab state::$(echo "$diag" | tail -n 120 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')"
+  fi
+  exit 1
+}
+check() { local what="$1"; shift; if "$@" >/dev/null 2>&1; then ok "$what"; else fail "$what"; fi; }
+wait_for() {
+  local secs="$1" what="$2"; shift 2
+  local end=$((SECONDS + secs))
+  until "$@" >/dev/null 2>&1; do
+    ((SECONDS >= end)) && fail "$what (not within ${secs}s)"
+    sleep 1
+  done
+  ok "$what"
+}
+cleanup() {
+  local rc=$?
+  if [ -z "${KEEP_LAB:-}" ] && [ -n "$DEPLOYED" ]; then
+    (cd "$BASE/$NAME" && sudo containerlab destroy -t "$NAME.clab.yml" --cleanup >/dev/null 2>&1) || true
+  fi
+  [ -n "${GITHUB_ACTIONS:-}" ] && ((rc == 0)) && echo "::notice title=TI-LFA lab::${PASSED} checks passed"
+  exit $rc
+}
+trap cleanup EXIT
+
+# One ospfd API call, its answer as JSON.
+api() {
+  docker exec "clab-$NAME-$1" ruby -rsocket -rjson -e '
+    s = UNIXSocket.new("/run/ospfv2/ospfd.sock")
+    s.puts JSON.generate(id: 1, method: ARGV[0], params: JSON.parse(ARGV[1]))
+    r = JSON.parse(s.gets)
+    puts JSON.generate(r["result"] || r)' "$2" "${3:-{\}}"
+}
+# A commit of set or delete lines on +node+.
+commit() {
+  local node="$1"; shift
+  api "$node" config.load "$(ruby -rjson -e 'puts JSON.generate(lines: ARGV)' "$@")" >/dev/null
+  api "$node" config.commit '{}' | grep -q '"ok":true'
+}
+# The simulator's HTTP API, from inside s1.
+sim() {
+  docker exec "clab-$NAME-s1" ruby -rnet/http -e '
+    m, path, body = ARGV
+    h = Net::HTTP.new("127.0.0.1", 8080)
+    r = m == "GET" ? h.get(path) : h.post(path, body || "{}", "Content-Type" => "application/json", "X-OSPFv2" => "1")
+    puts r.body' "$@"
+}
+# ospfd +node+'s neighbors all Full, and +n+ of them.
+full() {
+  api "$1" show.neighbors | ruby -rjson -e 'n = JSON.parse($stdin.read); exit(n.size == ARGV[0].to_i && n.all? { _1["state"] == "full" } ? 0 : 1)' "$2"
+}
+frr_full() { [ "$(docker exec "clab-$NAME-f1" vtysh -c 'show ip ospf neighbor' | grep -c Full)" = 2 ]; }
+# r1's BFD sessions to r2 and r6 both up.
+bfd_up() {
+  api r1 show.neighbors | ruby -rjson -e 'b = JSON.parse($stdin.read).filter_map { _1["bfd"] }; exit(b == %w[up up] ? 0 : 1)'
+}
+# Every router's Adj-SIDs, { router ID => { label => neighbor } }: ospfd's
+# label tables, and f1's extended links.
+adj_tables() {
+  echo -n '{'
+  for n in 1 2 3 4 5 6; do
+    api "r$n" show.labels | ruby -rjson -e '
+      t = JSON.parse($stdin.read).select { _1["kind"] == "adj_sid" }.to_h { [_1["label"], _1["fec"]] }
+      print JSON.generate(ARGV[0] => t)[1..-2], ","' "10.255.0.$n"
+  done
+  docker exec "clab-$NAME-f1" vtysh -c 'show ip ospf database segment-routing self-originate json' | ruby -rjson -e '
+    a = { "10.0.17.1" => "10.255.0.1", "10.0.67.1" => "10.255.0.6" }
+    l = JSON.parse($stdin.read)["srNodes"][0]["extendedLink"]
+    print JSON.generate("10.255.0.7" => l.to_h { [_1["inputLabel"], a.fetch(_1["nexthop"])] })[1..-2]'
+  echo '}'
+}
+# +node+'s backups, one line per loopback (test/lab/ti_lfa_repairs.rb).
+repairs() {
+  local f="$BASE/tables.json"
+  { echo -n '{"routes":'; api "$1" show.routes; echo -n ',"adj":'; adj_tables; echo '}'; } > "$f"
+  ruby test/lab/ti_lfa_repairs.rb "$f"
+}
+repair_is() { [ "$(repairs "$1" | grep "^$2 ")" = "$2 $3" ]; }
+# f1's Adj-SID to r6 that r1's repairs push, and the flags f1 gives it:
+# B (0x80) must be clear (RFC 8665 6.1; docs/design/ti-lfa.md, question 5).
+f1_adj_b_clear() {
+  local label flags
+  label=$(api r1 show.routes | ruby -rjson -e 'r = JSON.parse($stdin.read)["routes"].find { _1["prefix"] == "10.255.0.3/32" }; puts r.dig("backup", "labels", 0)')
+  flags=$(docker exec "clab-$NAME-f1" vtysh -c 'show ip ospf database opaque-area self-originate' |
+    awk -v l="$label" '/Flags:/ { f = $2 } /Label:/ && $2 == l { print f }')
+  [ -n "$flags" ] && (( (flags & 0x80) == 0 ))
+}
+# r1's show.fib: every row installed, routes and backups, and +n+ backups.
+fib_installed() {
+  api r1 show.fib | ruby -rjson -e '
+    rows = JSON.parse($stdin.read)["routes"]
+    backups = rows.count { _1["metric"] == 120 }
+    exit(rows.all? { _1["state"] == "installed" } && backups >= ARGV[0].to_i ? 0 : 1)' "$1"
+}
+spf_quiet() { api r1 show.spf | grep -q '"state":"quiet"'; }
+kernel_has_backup() { [ "$(docker exec "clab-$NAME-r1" ip route show 10.255.0.3 | grep -c 'metric 120')" = 1 ]; }
+route_has() { docker exec "clab-$NAME-$1" ip route show "$2" | grep -q "$3"; }
+no_route() { [ -z "$(docker exec "clab-$NAME-$1" ip route show "$2")" ]; }
+pid() { docker inspect -f '{{.State.Pid}}' "clab-$NAME-$1"; }
+# Echo requests r3 has taken in, from its kernel's counters (Icmp:
+# InEchos). A capture drops packets on a loaded host; the counter does not.
+echos() { docker exec "clab-$NAME-r3" awk '/^Icmp:/ && h { print $10 } /^Icmp:/ { h = 1 }' /proc/net/snmp; }
+# A flow from r1's loopback to r3's, every 10 ms for 8 s, with +down+ run
+# 2 s in: how many of its 800 never reached r3.
+lost() {
+  local down="$1" a b p
+  a=$(echos)
+  sudo nsenter -t "$(pid r1)" -n ping -q -i 0.01 -c 800 -I 10.255.0.1 10.255.0.3 >/dev/null 2>&1 &
+  p=$!
+  sleep 2
+  eval "$down"
+  wait $p
+  sleep 0.5
+  b=$(echos)
+  echo $((800 - (b - a)))
+}
+# A behaviour started on s1, by its JSON.
+behave() { sim POST /api/behave "$1" | grep -q '"behaviour":'; }
+no_behaviour() { [ "$(sim GET /api/faults | ruby -rjson -e 'p JSON.parse($stdin.read)["behaviour"]')" = nil ]; }
+# r1's log, in the last 30 s, says it dropped r2 on BFD.
+bfd_dropped() { docker logs --since 30s "clab-$NAME-r1" 2>&1 | grep -q '10.255.0.2@10.0.126.2: full -> down (BFD down)'; }
+# Port +port+ of N's bridge back, and r1 as it was.
+restore() {
+  docker exec "clab-$NAME-sw" ip link set "$1" master br0 2>/dev/null
+  docker exec "clab-$NAME-sw" ip link set "$1" up
+  wait_for 60 "r1 Full with f1, r2 and r6 again" full r1 3
+  wait_for 30 "r1's BFD sessions up again" bfd_up
+  wait_for 30 "r1's kernel holds the backup to r3 again" kernel_has_backup
+  # N's return ran SPF several times. Until r1's back-off is quiet again
+  # (RFC 8405), a failure waits for a long SPF delay, and ospfd drops
+  # eth1's backups before its routes move (ABOUT.md, "Failover").
+  wait_for 30 "r1's SPF back-off quiet again (RFC 8405)" spf_quiet
+}
+# The loss of one failover, held to at most +max+ unless MEASURE is set.
+held() {
+  local what="$1" n="$2" max="$3"
+  echo "  ...  $what: $n of 800 lost, at 10 ms each"
+  if [ -n "${MEASURE:-}" ] || ((n <= max)); then ok "$what: $n lost, at most $max"; else fail "$what: $n lost, more than $max"; fi
+}
+
+step "image"
+if [ -z "${SKIP_BUILD:-}" ]; then
+  test/lab/bases.sh Dockerfile || fail "base images"
+  docker build -q -t "$IMAGE" --build-context bfd4r="${BFD4R:-../bfd4r}" . >/dev/null || fail "docker build"
+fi
+check "ospfv2 image" docker image inspect "$IMAGE"
+check "FRR 10.2.1 image" docker image inspect quay.io/frrouting/frr:10.2.1
+check "MPLS in the host's kernel" test -e /proc/sys/net/mpls/platform_labels
+
+step "deploy"
+mkdir -p "$BASE"
+cp -r "routescope/labs/$NAME" "$BASE/"
+sed -i "s|image: ospfv2:latest|image: $IMAGE|" "$BASE/$NAME/$NAME.clab.yml"
+(cd "$BASE/$NAME" && sudo containerlab deploy -t "$NAME.clab.yml") || fail "containerlab deploy"
+DEPLOYED=1
+cd "$HERE" || exit 1
+wait_for 120 "r1 Full with f1, r2 and r6" full r1 3
+wait_for 60 "r2 Full with r1, r6, r3 and r5" full r2 4
+wait_for 60 "r3 Full with r2, r4 and s1" full r3 3
+wait_for 60 "r4 Full with r3 and r5" full r4 2
+wait_for 60 "r5 Full with r4, r6 and r2" full r5 3
+wait_for 60 "r6 Full with r1, r2, r5 and f1" full r6 4
+wait_for 60 "f1 Full with r1 and r6" frr_full
+wait_for 30 "r1's BFD sessions to r2 and r6 up" bfd_up
+
+step "repairs at r1: eth1 to N with node protection, eth2 to f1"
+# RFC 9855 5.4: with r2 down, P is f1 and Q r4, three Adj-SIDs apart, the
+# first f1's; then the destination's Node-SID in Q's SRGB (7.1).
+wait_for 60 "r3: adj f1-r6, r6-r5, r5-r4, then r3's SID in r4's SRGB (5.4)" \
+  repair_is r1 10.255.0.3 "via f1 node p_and_q_apart: adj f1-r6, adj r6-r5, adj r5-r4, node r3@r4"
+wait_for 30 "t1, behind s1: as r3, t1's SID in r4's SRGB" \
+  repair_is r1 10.255.0.10 "via f1 node p_and_q_apart: adj f1-r6, adj r6-r5, adj r5-r4, node t1@r4"
+wait_for 30 "r4, Q itself: no SID after the Adj-SIDs" \
+  repair_is r1 10.255.0.4 "via f1 node p_and_q_apart: adj f1-r6, adj r6-r5, adj r5-r4"
+wait_for 30 "r5: two Adj-SIDs" repair_is r1 10.255.0.5 "via f1 node p_and_q_apart: adj f1-r6, adj r6-r5"
+# Node protection cannot protect the neighbor itself: link protection's
+# backup instead, avoiding N, not across it to r6 (RFC 5286 3.3).
+wait_for 30 "r2, the neighbor: the link's backup, P f1 and Q r6 adjacent (5.3)" \
+  repair_is r1 10.255.0.2 "via f1 link fallback p_and_q_adjacent: adj f1-r6, node r2@r6"
+wait_for 30 "r6, the neighbor across N: the link's backup" \
+  repair_is r1 10.255.0.6 "via f1 link fallback p_and_q_adjacent: adj f1-r6"
+wait_for 30 "f1, behind eth2: across N to r6, then r6's Adj-SID to f1 (5.3)" \
+  repair_is r1 10.255.0.7 "via r6 link p_and_q_adjacent: adj r6-f1"
+check "f1's Adj-SID in r1's repairs has B clear (RFC 8665 6.1)" f1_adj_b_clear
+
+step "repairs at r6: eth1 to N, link protection"
+# RFC 9855 5.1: f1 is in P and Q; the destination's SID in f1's SRGB.
+for n in 1 2 3 4 5; do
+  wait_for 30 "r$n: f1, a neighbor in P and Q, r$n's SID in f1's SRGB (5.1)" \
+    repair_is r6 "10.255.0.$n" "via f1 link neighbor: node r$n@f1"
+done
+wait_for 30 "f1 itself: no label" repair_is r6 10.255.0.7 "via f1 link neighbor:"
+
+step "the kernel"
+wait_for 30 "r1's show.fib: every route and backup installed, 7 backups or more" fib_installed 7
+check "r1's kernel: r3's backup at metric 120, four labels through f1" \
+  route_has r1 10.255.0.3 "15[0-9]*/15[0-9]*/15[0-9]*/24003 via 10.0.17.2 dev eth2 proto ospfv2 metric 120"
+wait_for 30 "r1's loopback reaches r3's" sudo nsenter -t "$(pid r1)" -n ping -c 2 -W 1 -I 10.255.0.1 10.255.0.3
+
+# r1's daemon is stopped (SIGSTOP, from the host, by its container's
+# PID: ospfd is PID 1 there) before the carrier goes, so what follows is
+# the kernel's alone, as in the first moments of a failure (step 5c).
+step "the kernel alone: r1's ospfd stopped, then its port on N loses carrier"
+n=$(lost "sudo kill -STOP $(pid r1); docker exec clab-$NAME-sw ip link set eth1 down")
+sudo kill -CONT "$(pid r1)"
+held "on the backup through f1" "$n" "${MAX_KERNEL_LOSS:-20}"
+restore eth1
+check "commit: TI-LFA off on r1's eth1" commit r1 "delete protocols ospf area 0.0.0.0 interface eth1 post-convergence-lfa"
+wait_for 30 "r1's kernel has no backup to r3" sh -c "! docker exec clab-$NAME-r1 ip route show 10.255.0.3 | grep -q 'metric 120'"
+n=$(lost "sudo kill -STOP $(pid r1); docker exec clab-$NAME-sw ip link set eth1 down")
+sudo kill -CONT "$(pid r1)"
+echo "  ...  without TI-LFA: $n of 800 lost"
+if ((n >= 550)); then ok "without TI-LFA, no backup: $n lost, all after the failure"; else fail "without TI-LFA: only $n lost"; fi
+docker exec "clab-$NAME-sw" ip link set eth1 up
+check "commit: TI-LFA back on r1's eth1" commit r1 "set protocols ospf area 0.0.0.0 interface eth1 post-convergence-lfa node-protection"
+restore eth1
+
+# ospfd running: the kernel takes the backup, ospfd hears the carrier go
+# (step 2c) and converges, and f1 after it. The loss is the whole of it.
+step "failover: r1's port on N loses carrier, ospfd running"
+n=$(lost "docker exec clab-$NAME-sw ip link set eth1 down")
+held "with TI-LFA" "$n" "${MAX_TI_LFA_LOSS:-100}"
+wait_for 30 "r1 converges through f1" route_has r1 10.255.0.3 "16003 via 10.0.17.2"
+restore eth1
+
+step "failover: r1's port out of N's bridge, carrier kept, BFD"
+n=$(lost "docker exec clab-$NAME-sw ip link set eth1 nomaster")
+held "BFD at 300 ms times 3, then SPF" "$n" "${MAX_BFD_LOSS:-200}"
+check "r1 dropped r2 on BFD, not the dead interval" bfd_dropped
+restore eth1
+
+step "behaviours: the simulator's, read at r3 and r1"
+check "s1 has no behaviour running" no_behaviour
+wait_for 30 "r3 pushes 30010 toward t1, its index in s1's SRGB" route_has r3 10.255.0.10 "30010 via 10.0.39.2"
+check "srgb_change: s1's SRGB moved to 130000" behave '{"name":"srgb_change","router":"sim","start":130000}'
+wait_for 30 "r3 pushes 130010 toward t1" route_has r3 10.255.0.10 "130010 via 10.0.39.2"
+sim POST /api/behave/stop >/dev/null
+wait_for 30 "stopped: r3 pushes 30010 again" route_has r3 10.255.0.10 "30010 via 10.0.39.2"
+check "stale_lsa: t1's LSAs left as they were, s1 reports t1 gone" behave '{"name":"stale_lsa","router":"t1"}'
+wait_for 30 "r3 has no route to t1 (RFC 2328 16.1 (2)(b))" no_route r3 10.255.0.10
+wait_for 30 "r1 has no route to t1" no_route r1 10.255.0.10
+sim POST /api/behave/stop >/dev/null
+wait_for 30 "stopped: r3 has t1 again" route_has r3 10.255.0.10 "30010 via 10.0.39.2"
+wait_for 30 "stopped: r1 has t1's backup again" \
+  repair_is r1 10.255.0.10 "via f1 node p_and_q_apart: adj f1-r6, adj r6-r5, adj r5-r4, node t1@r4"
+check "flap: s1's hellos stopped once" behave '{"name":"flap","count":1}'
+wait_for 15 "r3 loses t1 at its dead interval" no_route r3 10.255.0.10
+wait_for 30 "the hellos back: r3 has t1 again" route_has r3 10.255.0.10 "30010 via 10.0.39.2"
+wait_for 30 "r3 Full with s1 again" full r3 3
+
+echo
+echo "${PASSED} checks passed"

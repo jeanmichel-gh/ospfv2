@@ -124,7 +124,8 @@ test/support/        the FRR namespace harness, ti_lfa_lab.rb (TI-LFA's
                      catalog in namespaces, ospfd or FRR), frames.rb (raw
                      Ethernet frames sent and captured), netlink probe, and
                      routescope_vocabulary.rb: what routescope reads from ospfd
-test/lab/            the lab tests, in shell: compose, clab, srl, bgp, bfd; pull.sh,
+test/lab/            the lab tests, in shell: compose, clab, srl, bgp, bfd, sr,
+                     ti_lfa (ti_lfa_repairs.rb reads its repairs); pull.sh,
                      the image pulls CI makes, retried; bases.sh, the base
                      images tagged before a build, so Docker Hub is not asked
 examples/            grid.yml, and links from the old template paths to
@@ -228,14 +229,14 @@ plan and its decisions are in `docs/console-plan.md` and
 **A lab is a folder**: `lab.yml` or `NAME.clab.yml`, plus one config per
 node, an `ABOUT.md` and a `.gitignore` for runtime state. The labs live in
 `routescope/labs/<lab>/`, named for the lab: ospf-lab, ospf-ring,
-ospf-srl, bgp-ibgp, ospf-bgp, isis-bgp, ospf-bfd. Each is complete as committed; no
-step generates files. routescope's `routescope-labs install ospfv2/<lab>`
+ospf-srl, bgp-ibgp, ospf-bgp, isis-bgp, ospf-bfd, ospf-sr, ospf-sr-frr,
+ospf-tilfa. Each is complete as committed; no step generates files. routescope's `routescope-labs install ospfv2/<lab>`
 copies one into `~/labs/ospfv2/<lab>` (routescope's
 `docs/design/labs-layout.md`). `ospfv2 lab new DIR` stays one release: it
 copies from `routescope/labs/`, makes a git repository, and prints the
 `routescope-labs` line. Flags pick the lab: none for the compose lab,
-`--containerlab`, `--srlinux`, `--bgp`, `--ospf-bgp`, `--isis-bgp`; ospf-bfd,
-newer, has no flag (`CLI::LABS`). The
+`--containerlab`, `--srlinux`, `--bgp`, `--ospf-bgp`, `--isis-bgp`; ospf-bfd
+and the newer labs have no flag (`CLI::LABS`). The
 old `examples/` paths are symlinks for that release. routescope runs
 compose labs with this repo's `docker-compose.yml`.
 
@@ -289,6 +290,7 @@ sudo -E env "PATH=$PATH" OSPFV2_FRR=1 bundle exec ruby -Ilib -Itest test/integra
 sudo -E env "PATH=$PATH" OSPFV2_FRR=1 bundle exec ruby -Ilib -Itest test/integration/kernel_ti_lfa_test.rb   # the packets at the PLR during a repair; root, mpls_iptunnel
 test/lab/lab_test.sh                         # the compose lab end to end; Docker, minutes
 test/lab/bfd_test.sh                         # the BFD interop lab with FRR, and its gate; containerlab
+test/lab/ti_lfa_test.sh                      # the TI-LFA lab, ospf-tilfa, and its gate; containerlab, MPLS
 ```
 
 The FRR tests need root, iproute2 and FRR, and run only with
@@ -491,7 +493,7 @@ them. The build order:
 | 3 | Extended prefix and link LSAs (RFC 7684) | Done, #71: codec and reading; origination is step 4's |
 | 4 | SR-MPLS (RFC 8665): SIDs, the label table, label routes by netlink | Done: configuration and origination (#72), `show.database` detail for opaque LSAs (#73), calculation and API (#74), forwarding (#75) |
 | 5 | The simulator sends SR LSAs | Done, #76 |
-| 6 | TI-LFA | Its own spec, `docs/design/ti-lfa.md`, approved (#85); step 1 built (#87), 2a (#89), 2b (#91), 2c (#92), 3 (#93), 4a (#94), 4b (#95), 4c (#96), 5a (#99), 5b (#104), 5c built |
+| 6 | TI-LFA | Its own spec, `docs/design/ti-lfa.md`, approved (#85); step 1 built (#87), 2a (#89), 2b (#91), 2c (#92), 3 (#93), 4a (#94), 4b (#95), 4c (#96), 5a (#99), 5b (#104), 5c (#105), 6 built |
 | 8 | The labs: `ospf-sr` (main), `ospf-sr-frr` (interop), `test/lab/sr_test.sh` and CI's `sr` job | Done, #77; the kernel label test in the `sr` job, #79 |
 
 The dissector's RI and extended LSA TLVs, each with its `key`, are #80
@@ -536,8 +538,11 @@ catalog on real routers in namespaces (`test/support/ti_lfa_lab.rb`),
 ospfd at every node; 5b is built: FRR
 10.5.1 as the PLR and as a bystander, its answers recorded. Step 5c is
 built: the packets at the PLR, sent while its daemon is stopped and its
-link loses carrier. Step 6, the lab `ospf-tilfa`, is next. It
-ports isisd's graph and computation, reads
+link loses carrier. Step 6 is built: the lab `ospf-tilfa`, six ospfd
+routers and FRR in a ring with a broadcast network, its gate
+`test/lab/ti_lfa_test.sh` and CI's `ti_lfa` job. Steps 7 to 9 are
+next, each its own pull request: inter-area and external routes, per
+algorithm, holding the alternate. It ports isisd's graph and computation, reads
 OSPF's areas, network vertices and extended link Adj-SIDs, and installs
 IP backups in the kernel as isisd does. It holds flex-algo's step 10,
 TI-LFA per algorithm. FRR 10.7.1's ospfd, measured there, gives repair

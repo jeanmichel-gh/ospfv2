@@ -1149,6 +1149,47 @@ One topic each, in ospfv2 unless said, in this order:
        stack read without its bottom-of-stack bit.
 6. **The lab** `ospf-tilfa`, `test/lab/ti_lfa_test.sh`, CI's job.
 
+   As built:
+   - `routescope/labs/ospf-tilfa`: isis4r-tilfa's ring, with r1-r2 a
+     broadcast network, N, on a bridge in its own container, sw, and r6
+     on N too. Six ospfd, f1 FRR 10.2.1 (the labs' pinned version), s1
+     the simulator with t1 behind it. f1-r6 at 30 keeps r6 out of r1's
+     P-space, so r1's node repairs start with f1's Adj-SID. The design
+     was computed with `Core::TiLfa` on the catalog's format before the
+     lab was built, and the routers gave the same.
+   - Six routers, as above: r6 is the third router on N and in the
+     ring. Each has an SRLB of its own, as the namespace lab does.
+   - r1 gives 5.3 and 5.4, link and node protection, the fallback and
+     the LAN; r6 gives 5.1. The ring gives no PQ node (5.2) at r1 or
+     r6; `ti_lfa_pq_node` has it in the namespaces.
+   - `test/lab/ti_lfa_test.sh` reads the labels as the routers forward
+     them (`test/lab/ti_lfa_repairs.rb`), never by number: Adj-SID
+     labels follow the order adjacencies come up. f1's Adj-SID in r1's
+     repairs has B clear.
+   - The failover counts at r3's kernel (`Icmp: InEchos`); a capture
+     dropped packets on the loaded VM. With r1's ospfd stopped, the
+     kernel alone carries the flow on the backup: 0 or 1 lost of 800,
+     and 622 without TI-LFA. With ospfd running on a quiet network,
+     3 to 10 lost, with TI-LFA or without: step 2c converges in about
+     50 ms. BFD alone, 72 to 81.
+   - **Found: ospfd withdraws a down interface's backups before its
+     routes move.** Carrier loss takes eth1 out (2c), and TI-LFA runs
+     again without it, which withdraws eth1's backups. The routes move
+     only when SPF runs on r1's new router-LSA. Right after another
+     change, MinLSInterval and the back-off's long delay hold that 5 s,
+     and the routes stay on the dead link with no backup: 428 to 443
+     lost, with TI-LFA or without. Not fixed here; its own pull
+     request. The gate waits for a quiet back-off (`show.spf` `state`)
+     before each failure.
+   - Found: a BFD `minimum-interval` under bfdd4r's floor (300 ms) is
+     taken by ospfd and refused by bfdd4r, which ospfd logs; the
+     session stays down, `bfd: "down"` on a Full neighbor. Not fixed
+     here.
+   - The gate runs s1's three behaviours, read at r3 and r1. It does not
+     send `/api/fault`'s SR entries through s1; the namespace and unit
+     tests hold them.
+   - CI's `ti_lfa` job runs the gate.
+
 Then routescope's spec and its pull requests.
 
 Later, each after the lab, each its own pull request:
