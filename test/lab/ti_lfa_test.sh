@@ -142,7 +142,7 @@ fib_installed() {
     backups = rows.count { _1["metric"] == 120 }
     exit(rows.all? { _1["state"] == "installed" } && backups >= ARGV[0].to_i ? 0 : 1)' "$1"
 }
-spf_quiet() { api r1 show.spf | grep -q '"state":"quiet"'; }
+spf_state() { api r1 show.spf | ruby -rjson -e 'puts JSON.parse($stdin.read)["state"]'; }
 kernel_has_backup() { [ "$(docker exec "clab-$NAME-r1" ip route show 10.255.0.3 | grep -c 'metric 120')" = 1 ]; }
 route_has() { docker exec "clab-$NAME-$1" ip route show "$2" | grep -q "$3"; }
 no_route() { [ -z "$(docker exec "clab-$NAME-$1" ip route show "$2")" ]; }
@@ -176,10 +176,9 @@ restore() {
   wait_for 60 "r1 Full with f1, r2 and r6 again" full r1 3
   wait_for 30 "r1's BFD sessions up again" bfd_up
   wait_for 30 "r1's kernel holds the backup to r3 again" kernel_has_backup
-  # N's return ran SPF several times. Until r1's back-off is quiet again
-  # (RFC 8405), a failure waits for a long SPF delay, and ospfd drops
-  # eth1's backups before its routes move (ABOUT.md, "Failover").
-  wait_for 30 "r1's SPF back-off quiet again (RFC 8405)" spf_quiet
+  # No wait for a quiet SPF back-off: a failure in its long wait keeps
+  # eth1's backups until SPF moves the routes
+  # (docs/design/ti-lfa-held-backups.md).
 }
 # The loss of one failover, held to at most +max+ unless MEASURE is set.
 held() {
@@ -270,6 +269,18 @@ restore eth1
 step "failover: r1's port on N loses carrier, ospfd running"
 n=$(lost "docker exec clab-$NAME-sw ip link set eth1 down")
 held "with TI-LFA" "$n" "${MAX_TI_LFA_LOSS:-100}"
+wait_for 30 "r1 converges through f1" route_has r1 10.255.0.3 "16003 via 10.0.17.2"
+restore eth1
+
+# Right after N came back, r1's SPF is in the RFC 8405 back-off and its
+# router-LSA within MinLSInterval. SPF waits up to the long delay, 5 s;
+# eth1's backups stay in the kernel until it moves the routes
+# (docs/design/ti-lfa-held-backups.md). Before that fix, 428 to 443 lost.
+step "failover: r1's port on N loses carrier just after N came back"
+# Said, not held: BFD and the kernel can take long enough to reach quiet.
+echo "  ...  r1's SPF back-off: $(spf_state)"
+n=$(lost "docker exec clab-$NAME-sw ip link set eth1 down")
+held "with TI-LFA, SPF in its back-off" "$n" "${MAX_TI_LFA_LOSS:-100}"
 wait_for 30 "r1 converges through f1" route_has r1 10.255.0.3 "16003 via 10.0.17.2"
 restore eth1
 
