@@ -544,8 +544,9 @@ routers and FRR in a ring with a broadcast network, its gate
 fixed in `docs/design/ti-lfa-held-backups.md`: a route still out of an
 interface that lost carrier keeps its backup until SPF moves it,
 through RFC 8405's long delay. Steps 7 to 9 are
-next, each its own pull request: inter-area and external routes, per
-algorithm, holding the alternate. It ports isisd's graph and computation, reads
+next, each its own pull request: inter-area and external routes (a
+draft design, `docs/design/ti-lfa-inter-area.md`), per algorithm,
+holding the alternate. It ports isisd's graph and computation, reads
 OSPF's areas, network vertices and extended link Adj-SIDs, and installs
 IP backups in the kernel as isisd does. It holds flex-algo's step 10,
 TI-LFA per algorithm. FRR 10.7.1's ospfd, measured there, gives repair
