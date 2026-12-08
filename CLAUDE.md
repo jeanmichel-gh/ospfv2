@@ -565,7 +565,8 @@ next, each its own pull request: inter-area and external routes (designed
 in `docs/design/ti-lfa-inter-area.md`, approved; 7a, the computation,
 built (#110); 7b, the namespace lab in two areas, built (#113); 7c,
 a second area in `ospf-tilfa`, built (#120)), per
-algorithm, holding the alternate. It ports isisd's graph and
+algorithm (designed in `docs/design/ti-lfa-flex-algo.md`, approved,
+#122; 8a, the computation, built (#125)), holding the alternate. It ports isisd's graph and
 computation, reads OSPF's areas, network vertices and extended link
 Adj-SIDs, and installs IP backups in the kernel as isisd does. It holds flex-algo's step 10,
 TI-LFA per algorithm. FRR 10.7.1's ospfd, measured there, gives repair
