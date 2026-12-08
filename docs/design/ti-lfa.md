@@ -1214,7 +1214,8 @@ Later, each after the lab, each its own pull request:
 9. **Holding the alternate** (RFC 5286 section 4.1, RFC 8333's local
    convergence delay), if a lab shows a micro-loop, as isis #177's did.
    The batched label swap and nexthop objects belong here, as isis
-   #177 recommends.
+   #177 recommends. Its design: `docs/design/ti-lfa-hold.md`, a draft
+   for the owner's approval.
 
 `CLAUDE.md`'s "Where the work is going" gains a TI-LFA table in this
 pull request, and its status moves with each step.
