@@ -136,12 +136,14 @@ class TiLfaFlexLab < TiLfaLab
     { flex: wanted(w[:flex]), zero: wanted(w[:zero]) }
   end
 
-  # A state of +name+ written after this call: the core runner numbers
-  # each write, so one numbered above the last read was taken later.
-  def fresh_state(name, timeout = 5)
-    seen = state(name)['written'].to_i
+  # A state of +name+ taken after +moment+, a CLOCK_MONOTONIC reading:
+  # the core runner stamps each state on its loop thread when it reads
+  # it, so its SPF fields are from after that moment, whenever the file
+  # was written.
+  def state_after(name, moment, timeout = 5)
     got = nil
-    wait_for(timeout) { (got = state(name))['written'].to_i > seen } or raise "#{name} wrote no state in #{timeout} s"
+    wait_for(timeout) { (got = state(name))['sampled_at'].to_f > moment } or
+      raise "#{name} took no state after #{moment} in #{timeout} s"
     got
   end
 

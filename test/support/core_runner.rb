@@ -55,8 +55,10 @@
 # heard from the kernel at once, as ospfd's Daemon does (LinkWatch;
 # RFC 2328 section 9.2, InterfaceDown), not after the dead interval.
 #
-# STATE's written counts the writes, from 1: a test that waits for a
-# number above the one it last read waits for a state taken after then.
+# STATE's sampled_at is when it was taken, on the loop thread, by
+# CLOCK_MONOTONIC, which every process on the host shares: a test that
+# waits for one later than a moment it noted waits for a state whose
+# routes and SPF were read after that moment, not only written after.
 #
 # STATE holds neighbors, virtual links and whether each is full, LSDB keys, packet counters, the routing table,
 # and every LSA in hex (lsas: {area: [hex]}, externals: [hex]) so a test
@@ -178,13 +180,12 @@ def backup_view(b)
 end
 
 stop = false
-written = 0
 %w[TERM INT].each { |sig| trap(sig) { stop = true } }
 
 until stop
   state = loop_.call do
     {
-      written: written += 1,
+      sampled_at: Process.clock_gettime(Process::CLOCK_MONOTONIC),
       neighbors: router.neighbor_summaries.map { |n| n.slice(:router_id, :address, :state, :opaque) },
       virtual_links: router.virtual_links.values.map do |v|
         { neighbor_id: OSPFv2::Core::Addr.to_s(v.neighbor_id), full: v.full_neighbors.any? }
