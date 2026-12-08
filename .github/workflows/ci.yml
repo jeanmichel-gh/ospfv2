@@ -16,6 +16,10 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
+  # Mondays, on master: everything, and interop-ti-lfa-weekly, FRR as the
+  # TI-LFA PLR, which no pull request runs.
+  schedule:
+    - cron: '0 5 * * 1'
 
 # A new push to a pull request cancels that pull request's older run.
 # master's runs are never cancelled: each merge is tested to the end.
@@ -102,11 +106,17 @@ jobs:
   # TI-LFA's catalog on real routers (docs/design/ti-lfa.md, step 5) and
   # its inter-area and external routes in two areas (ti-lfa-inter-area.md,
   # step 7b). In interop-frr, one after another, they took 900 s of its
-  # 20 min (2026-12-08), so they have runners of their own, in four
-  # parts: each file's core half (test_core_, ospfd alone) and FRR's half
-  # (every other test), the packets at the PLR beside the first. A test
-  # is in one half or the other, by --name and --ignore-name with the same
-  # pattern; test/unit/ci_ti_lfa_test.rb holds the parts to that.
+  # 20 min (2026-12-08), so they have runners of their own.
+  #
+  # Each file's tests are in three sets, by name:
+  # - test_core_: ospfd alone (core, areas-core), on every pull request;
+  # - test_frr_ti_lfa_: FRR as the PLR, whose answers are recorded, run
+  #   weekly in interop-ti-lfa-weekly (protocol-conventions.md, amendment
+  #   1's stage 4; the owner's decision, 2026-12-08);
+  # - every other test (mixed): FRR as a bystander or the ABR with ospfd
+  #   the PLR, a mixed-vendor forwarding claim, so on every pull request,
+  #   and the checks that each entry has FRR's answer.
+  # test/unit/ci_ti_lfa_test.rb holds every test to exactly one part.
   interop-ti-lfa:
     name: interop-ti-lfa (${{ matrix.part }})
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
@@ -120,12 +130,68 @@ jobs:
             run: |
               test/integration/frr_ti_lfa_test.rb --name=/^test_core_/
               test/integration/kernel_ti_lfa_test.rb
-          - part: frr
-            run: test/integration/frr_ti_lfa_test.rb --ignore-name=/^test_core_/
           - part: areas-core
             run: test/integration/frr_ti_lfa_areas_test.rb --name=/^test_core_/
-          - part: areas-frr
-            run: test/integration/frr_ti_lfa_areas_test.rb --ignore-name=/^test_core_/
+          - part: mixed
+            run: |
+              test/integration/frr_ti_lfa_test.rb --ignore-name=/^test_(core|frr_ti_lfa)_/
+              test/integration/frr_ti_lfa_areas_test.rb --ignore-name=/^test_(core|frr_ti_lfa)_/
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: jeanmichel-gh/bfd4r
+          path: bfd4r
+          persist-credentials: false
+      - run: mv bfd4r ../bfd4r
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: '3.3'
+          bundler-cache: true
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq frr iproute2
+      - name: FRR version
+        run: /usr/lib/frr/ospfd --version | head -1
+      # As interop-frr: 26.04's AppArmor profile keeps the lab's ospfd
+      # from its pid file.
+      - name: Unload the ospfd AppArmor profile
+        run: |
+          if [ -f /etc/apparmor.d/ospfd ]; then
+            sudo apparmor_parser -R /etc/apparmor.d/ospfd
+            echo "ospfd profile unloaded"
+          else
+            echo "no ospfd profile"
+          fi
+      # FRR's backups come from zebra's routes, and without MPLS in the
+      # kernel zebra kept one label of each stack (2026-12-07, #104), so
+      # the TI-LFA tests load it, as the sr job does.
+      - run: sudo modprobe mpls_router && sudo modprobe mpls_iptunnel && test -e /proc/sys/net/mpls/platform_labels
+      - name: TI-LFA, ${{ matrix.part }}
+        env:
+          RUN: ${{ matrix.run }}
+        run: |
+          status=0
+          while read -r file args; do
+            [ -n "$file" ] || continue
+            echo "==== $file $args"
+            sudo -E env "PATH=$PATH" OSPFV2_FRR=1 bundle exec ruby -Ilib -Itest $file $args < /dev/null || status=1
+          done <<< "$RUN"
+          exit $status
+
+  # FRR as the TI-LFA PLR, held to what FRR 10.5.1 did (the FRR hashes in
+  # the two files): on the Monday run and by hand, not on pull requests.
+  interop-ti-lfa-weekly:
+    name: interop-ti-lfa-weekly (${{ matrix.part }})
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: frr-plr
+            run: test/integration/frr_ti_lfa_test.rb --name=/^test_frr_ti_lfa_/
+          - part: areas-frr-plr
+            run: test/integration/frr_ti_lfa_areas_test.rb --name=/^test_frr_ti_lfa_/
     steps:
       - uses: actions/checkout@v4
       - uses: actions/checkout@v4
