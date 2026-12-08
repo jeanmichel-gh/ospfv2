@@ -264,7 +264,7 @@ steps 4a and 4b did.
   "7c: a second area in ospf-tilfa".
 
   As built:
-  - The shape and the rows are as designed. The gate has 77 checks,
+  - The shape and the rows are as designed. The gate has 78 checks,
     up from 68.
   - `ti_lfa_repairs.rb` prints a route that is not intra-area with its
     path type, `inter`, `ext1` or `ext2`, and its exit last:
@@ -275,8 +275,13 @@ steps 4a and 4b did.
     failed on it; by hand, r3 sent them to s1 as IP.
   - r3 gets the external's packets as IP: r4 pops r3's Node-SID (PHP).
     t1's arrive with 23010 alone, and leave with 30010.
-  - Measured on ospflab, 2026-12-08, on the image of `0fb3901`: 77 of
-    77 checks. The kernel alone lost 1 of 800; BFD 72.
+  - From the review on #120: the capture waits, at most 10 s, for
+    tcpdump to say it is listening, and keeps its stderr; and during
+    `stale_lsa`, r1 must still hold t1's type 5 while r3's type 4 is
+    gone or at MaxAge, so the external goes for the ASBR's sake.
+  - Measured on ospflab, 2026-12-08, on `ospfv2:latest` (`6386ba2`),
+    every bound held: 78 of 78 checks. The kernel alone lost 0 of 800;
+    BFD 65.
 
 ## 7c: a second area in ospf-tilfa
 
