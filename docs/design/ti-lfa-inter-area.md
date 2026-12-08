@@ -3,7 +3,7 @@
 Status: approved by the owner, 2026-12-07, with the recommended answer
 to each open question. Step 7 of `docs/design/ti-lfa.md`. 7a built
 (#110), 7b built (#113). 7c: the owner said start it, 2026-12-08,
-which answers open question 3 (#117); built in its pull request.
+which answers open question 3 (#117); built (#120).
 
 ## What step 7 is
 
