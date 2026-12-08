@@ -272,12 +272,21 @@ algorithm 0's repair beside it when it differs:
   is broken once: with the check left out, the Adj-SID is still
   pushed; with SPF's last route put back, the FIB has the failed
   adjacency's next hop.
-- **A held backup's labels.** The same held and taken backup. Then a
-  router whose Node-SID it pushes moves its SRGB, and, in a second
-  case, the adjacency of an Adj-SID it pushes comes back with a new
-  label. After the next computation the backup and the FIB's label
+- **A held backup's labels.** The same held and taken backup, in three
+  cases:
+  - A router whose Node-SID it pushes moves its SRGB.
+  - The owner of an Adj-SID it pushes moves its SRLB, so the Adj-SID
+    gets a new label while its adjacency stays up and the link stays
+    in N.
+  In both, after the next computation the backup and the FIB's label
   route carry the new labels, and the backup is still protected. With
   the re-encoding left out, the old label stays, and the test fails.
+  - The adjacency of an Adj-SID it pushes goes down, and comes back
+    with a new label. The computation that sees it gone drops the
+    backup (rule 5: a binding is missing), and the label route is
+    withdrawn. When the adjacency is back, the dropped repair is not
+    restored: the label route stays withdrawn until SPF gives it next
+    hops.
 
 ### In namespaces
 
