@@ -363,7 +363,8 @@ module OSPFv2
       # The backups of the last calculation (TiLfa::Backups), or nil.
       attr_reader :ti_lfa_backups
 
-      # Adjacencies that went from Full and have not come back:
+      # Adjacencies that went from Full and have not come back, until no
+      # route goes through them (end_failures):
       # [interface name, neighbor address] => { router_id:, reason:, told: }.
       attr_reader :failed_adjacencies
 
@@ -379,6 +380,7 @@ module OSPFv2
       # backup's next hop or labels changed, which the FIB installs.
       def compute_backups
         on = @ti_lfa && @sr_labels && !@ti_lfa[:interfaces].empty?
+        end_failures
         @ti_lfa_backups = on ? TiLfa::Backups.new(self, **@ti_lfa, previous: @ti_lfa_backups).compute : nil
         was = @ti_lfa_backups_repairs || {}
         routes = @ti_lfa_backups&.forwarding
@@ -387,6 +389,15 @@ module OSPFv2
         announce_ti_lfa
         announce_repairs(was)
         changed
+      end
+
+      # A failure already announced that no route goes through any more
+      # ends: SPF moved off it, so its interface is computed again, from
+      # the LSDB as it is now. One whose neighbor never comes back to Full
+      # would otherwise keep that interface's backups as they were.
+      def end_failures
+        through = @route_table.routes.each_value.flat_map { |r| r.next_hops.map { [_1.interface, _1.gateway] } }.uniq
+        @failed_adjacencies.delete_if { |key, f| f[:told] && !through.include?(key) }
       end
 
       # The ti_lfa event when a failure is repaired, once per failure, and

@@ -107,6 +107,7 @@ module OSPFv2
           @failed = instance.failed_adjacencies
           @repairs = {}       # route dest => the Backup the FIB takes now
           @surviving = {}     # route dest => its next hops the failure left
+          @kept = []          # interfaces with TI-LFA not computed again
           @label_repairs = {} # in-label => [interface, gateway, labels]
           @repaired_through = Hash.new(0) # [interface, address] => routes
           @me = [:router, instance.router_id]
@@ -119,10 +120,17 @@ module OSPFv2
         end
 
         def compute
+          # An interface with a failed adjacency is not computed again:
+          # the graph is the last SPF's LSDB, which still has the failed
+          # neighbor, and the interface may have a new DR whose network-LSA
+          # is not in it yet. Its routes keep the last computation's
+          # backups, the repairs for this failure (hold, below).
+          failing = @failed.each_key.map(&:first)
           ifaces = @interfaces.filter_map do |name, mode|
             i = @i.interfaces[name]
-            i && i.up? && !i.passive? ? [i, mode] : nil
+            i && i.up? && !i.passive? && !failing.include?(name) ? [i, mode] : nil
           end
+          @kept = @interfaces.keys - ifaces.map { _1[0].name }
           ifaces.group_by { |i, _| i.area.id }.sort.each do |aid, list|
             started = @i.loop.clock.now
             graph = Graph.from_instance(@i, aid)
@@ -185,9 +193,11 @@ module OSPFv2
         # table is the last SPF's, and until SPF runs again (RFC 8405's
         # back-off, up to its long delay) routes still go through them.
         # Each keeps the backup the last computation gave it, the repair
-        # for this very failure, unless this computation gave it one. A
-        # Backup whose own way out failed too is dropped. Once SPF moves
-        # the routes, nothing goes through the failure and nothing is held.
+        # for this very failure, unless this computation gave it one. So
+        # does each route out of an interface not computed again, failed
+        # or not: a second failure there needs it. A Backup whose own way
+        # out failed too is dropped. Once SPF moves the routes, nothing
+        # goes through the failure and nothing is held.
         def hold
           return unless @previous
 
@@ -195,7 +205,8 @@ module OSPFv2
           @interfaces.each_key.sort.each do |name|
             routes_through(name).each do |route, on|
               dest = route.dest_s
-              next if on.none? { failed?(_1.interface, _1.gateway) } || @routes.key?(dest)
+              next if @routes.key?(dest)
+              next unless @kept.include?(name) || on.any? { failed?(_1.interface, _1.gateway) }
 
               b = @previous.routes[dest] or next
               was = @previous.summary_of(dest) or next

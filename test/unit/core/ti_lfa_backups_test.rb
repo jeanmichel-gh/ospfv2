@@ -328,7 +328,7 @@ class TestCoreTiLfaBackups < Test::Unit::TestCase
   # 50. Node protection on a's LAN interface.
   def lan_with_c_to_d(cd)
     @lab = CoreLab.new
-    lan = @lab.segment
+    @lan = lan = @lab.segment
     bd = @lab.segment
     cd_seg = @lab.segment
     ad = @lab.segment
@@ -365,6 +365,36 @@ class TestCoreTiLfaBackups < Test::Unit::TestCase
     # b's row: d, and b's own two by fallback. c's: its loopback and
     # 10.0.34.0/30 (c's at 30, d's at 40), both by fallback.
     assert_equal [[3, 2], [2, 2]], b.summaries.map { [_1.protected, _1.fallback] }
+  end
+
+  # a cut from the network, its carrier kept: BFD takes b, the DR, then
+  # c. Once b is down a's DR is c, whose network-LSA nobody originated:
+  # a computation now would find no path. Each failure keeps the repairs
+  # the last SPF's computation gave (docs/design/ti-lfa-repair-on-
+  # detection.md), and those avoid the network (RFC 5286 section 3.3).
+  # The ti_lfa lab's BFD case.
+  def test_bfd_down_of_the_dr_takes_the_repair
+    before = lan_with_c_to_d(20)
+    lan = @a.interfaces['eth0']
+    @lan.drop_if { true }
+    lan.neighbors.each_value.find { _1.router_id == A['2.2.2.2'] }.kill(Bfd::EVENT)
+    assert_equal A['10.0.0.3'], lan.dr
+    @a.compute_labels
+    b = @a.ti_lfa_backups
+    assert_equal ['eth1', A['10.0.14.2'], []], b.repairs['4.4.4.4/32'].to_a.first(3)
+    lan.neighbors.each_value.find { _1.router_id == A['3.3.3.3'] }.kill(Bfd::EVENT)
+    @a.compute_labels
+    b = @a.ti_lfa_backups
+    assert_equal ['eth1', A['10.0.14.2'], []], b.repairs['4.4.4.4/32'].to_a.first(3)
+    assert_equal ['eth1', A['10.0.14.2'], [19_003]], b.repairs['3.3.3.3/32'].to_a.first(3)
+    protected = before.routes.select { |_, x| x.is_a?(TiLfa::Backups::Backup) }.keys.sort
+    assert_equal protected, b.repairs.keys.sort
+    # SPF moves the routes; b and c stay gone, and their failures end
+    # with no route through them, so eth0 is computed again.
+    assert @lab.run_until(30) { @a.routes[[A['4.4.4.4'], 32]].next_hops.map(&:interface) == ['eth1'] }
+    assert_empty @a.failed_adjacencies
+    assert_empty @a.ti_lfa_backups.repairs
+    assert_empty @a.ti_lfa_backups.summaries.select(&:held)
   end
 
   # c-d at 10: d is through b and c at 20, on the one network. No one F:

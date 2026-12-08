@@ -199,7 +199,22 @@ holds it to its bound, 200.
   our router-LSA, which still lists a dead neighbor until it is sent
   again, up to MinLSInterval later (RFC 2328 section 12.4), so a run
   before then keeps the route on it. A failure lasts until the neighbor
-  is Full again, and a repair while a route goes through it.
+  is Full again, or until it has been announced and no route goes
+  through it any more: SPF moved off it, and a neighbor that never
+  comes back must not hold its interface as it was.
+- An interface with a failed adjacency is not computed again while the
+  failure lasts. Its routes keep the backups of the last computation,
+  the one SPF's table came with, failed or not. The lab's BFD case,
+  measured in CI on 2026-12-08 (run 47953255815), lost 516 of 800
+  without this. r1 was cut from the broadcast network, and BFD took
+  r2, the DR, then r6. Once r2 was down, r1 elected r6 DR, and r6's
+  network-LSA was not in the LSDB yet. So a computation then found no
+  path for anything on eth1 and repaired 0 routes. A second failure on
+  the same interface needs the first's backups too: after r2 the routes
+  through r6 still had to keep theirs. The repair avoids the network
+  under node protection as well (RFC 5286 section 3.3), so it holds
+  when every neighbor on it fails. Test:
+  `test_bfd_down_of_the_dr_takes_the_repair`.
 - Question 4's answer is RFC 9855 section 7.1's, above, not the draft's.
 
 ## Not changed
