@@ -71,7 +71,8 @@ metrics are N's, by one code path:
 
 - A router that does not take part in N is not a node.
 - A link pruned by N's rules is not an edge, in either direction.
-- The metric is N's: IGP, min delay or TE metric (RFC 9350 section 5.1).
+- The metric is N's: IGP, min delay or TE metric (`flex-algo.md`,
+  "Calculation").
 - A network vertex stays, with its zero-cost links to the routers that
   take part, as in N's tree.
 
@@ -131,8 +132,8 @@ Additive only.
   `algorithm`. Algorithm 0's rows stay as they are.
 - `show.labels`: a label row of N carries `backup`, `unprotected` or
   `ecmp`, as algorithm 0's does, with the same fields.
-- The `ti_lfa` event: `data` gains `algorithm`. One event per change,
-  per algorithm.
+- The `ti_lfa` events (the summary after a computation, and a repair
+  taken or ended): `data` gains `algorithm`, one event per algorithm.
 - `ospf-cli`: `show ospf backup coverage` gains an algorithm column,
   in the Junos and IOS forms. `show ospf backup spf` names the
   algorithm on a label's backup.
@@ -199,8 +200,8 @@ FRR's work in three places. For step 8:
 - **Wire interop: none.** Step 8 changes nothing on the wire. It is a
   computation, and what is installed in the kernel.
 - **Mixed-vendor forwarding: none possible.** No FRR ospfd takes part
-  in a flex-algorithm: `flex-algo.md`, "Measured", found none in
-  FRR 10.2.1 or 10.7.1. A router that does not take part is not in N's
+  in a flex-algorithm: `flex-algo.md`, "Measured", and amendment 1
+  both say neither FRR 10.2.1 nor 10.7.1 has it in ospfd. A router that does not take part is not in N's
   topology, so FRR cannot be on N's repair path.
 - **Behavioural, last: skipped.** FRR as the PLR for N cannot be run,
   for the same reason. Recorded as unverified. It is worth running once
@@ -244,6 +245,6 @@ Each has a recommended answer.
 5. **FRR.** Skip stage 4 until an FRR release has flex-algo in ospfd?
    *Recommended: skip, and record it.*
 6. **The container lab.** Leave the lab case to flex-algo's own lab,
-   when it is built? *Recommended: yes.* A second area in
-   `ospf-tilfa`, as 7c added, would need every node to take part in N,
-   and FRR's f1 cannot.
+   when it is built? *Recommended: yes.* Adding N to
+   `ospf-tilfa` would prune FRR's f1, which cannot take part, and
+   every repair of r1's goes through f1: N's would all be `no_path`.
