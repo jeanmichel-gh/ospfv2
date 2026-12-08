@@ -136,6 +136,15 @@ class TiLfaFlexLab < TiLfaLab
     { flex: wanted(w[:flex]), zero: wanted(w[:zero]) }
   end
 
+  # A state of +name+ written after this call: the core runner numbers
+  # each write, so one numbered above the last read was taken later.
+  def fresh_state(name, timeout = 5)
+    seen = state(name)['written'].to_i
+    got = nil
+    wait_for(timeout) { (got = state(name))['written'].to_i > seen } or raise "#{name} wrote no state in #{timeout} s"
+    got
+  end
+
   # The in-label of D's SID for FLEX_ALGO at S.
   def flex_in_label = state(plr).dig('flex', K.to_s, 'in_labels', destination_prefix)
 

@@ -85,7 +85,9 @@ class TestTiLfaFlexAlgo < Test::Unit::TestCase
     assert_equal [{ labels: repair[:labels], protocol: 1, destination: @lab.router_id('D') }] * ECHOS, seen,
                  "at B, each echo with 128's repair stack"
     assert @lab.wait_for(5) { @lab.in_echos('D') - before >= ECHOS }, "D took in #{@lab.in_echos('D') - before} echos"
-    st = @lab.state('S')
+    # A state S wrote after D took the echoes in, so an SPF run while
+    # they went is seen.
+    st = @lab.fresh_state('S')
     assert_equal [true, runs], [st['spf_pending'], st['spf'].last['n']], 'SPF still waits: the repair, not SPF, carried them'
   end
 end
