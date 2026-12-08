@@ -1,9 +1,13 @@
 # s1 in the TI-LFA lab: the simulator, on a point-to-point link to r3,
-# and t1, a simulated router behind it with a Node-SID. See
+# and t1, a simulated router behind it with a Node-SID. Both are in area
+# 0.0.0.1, a normal area, with r3 its border router. t1 is an ASBR with
+# one external, type 2, no forwarding address, so r1 reaches it through
+# r3's type 4 (docs/design/ti-lfa-inter-area.md, 7c). See
 # ../ospf-tilfa.clab.yml and ../ABOUT.md.
 simulator:
   router_id: 10.255.0.9
   interface: 10.0.39.2/30
+  area: 0.0.0.1
   network_type: p2p
   hello_interval: 1
   dead_interval: 4
@@ -11,6 +15,6 @@ segment_routing:
   srgb: { start: 30000, size: 1000 }
   srlb: { start: 15900, size: 100 }
 routers:
-  - { name: t1, id: 10.255.0.10, sid: 10 }
+  - { name: t1, id: 10.255.0.10, sid: 10, asbr: true, externals: [172.16.10.0/24] }
 links:
   - { from: sim, to: t1, metric: 10 }

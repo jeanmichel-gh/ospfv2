@@ -5,11 +5,12 @@ role: interop
 ---
 # ospfd TI-LFA, tested with FRR
 
-ospfv2's lab for testing TI-LFA (RFC 9855) on real routers. Six ospfd routers and one FRR router in a ring, with a chord from r2 to r5. The link from r1 to r2 is a broadcast network, N, with r6 on it too. The simulator, s1, is behind r3. Its gate checks; it does not teach. isis's `isis4r-tilfa` is the model.
+ospfv2's lab for testing TI-LFA (RFC 9855) on real routers. Six ospfd routers and one FRR router in a ring, with a chord from r2 to r5. The link from r1 to r2 is a broadcast network, N, with r6 on it too. The simulator, s1, is behind r3, in a second area: r3 is its border router, and t1, behind s1, an ASBR. Its gate checks; it does not teach. isis's `isis4r-tilfa` is the model.
 
 ```
-  r1 ---------- N ---------- r2 ---- r3 ---- s1 -- t1 (simulated)
-  |             |            |   10  |   10
+                                          |   area 0.0.0.1
+  r1 ---------- N ---------- r2 ---- r3 --+- s1 -- t1 (simulated, ASBR)
+  |             |            |   10  |   10         172.16.10.0/24
 10|             |          10|     10|
   |             |            |       |
   f1 --- 30 --- r6 -- 1000 - r5 ---- r4
@@ -20,6 +21,7 @@ ospfv2's lab for testing TI-LFA (RFC 9855) on real routers. Six ospfd routers an
   t1  30000, index 10, simulated by s1 (10.255.0.9, no SID)
 ```
 
+- Every link is in area 0 but r3's to s1, 10.0.39.0/30, in area 0.0.0.1, a normal area. r3 is the only area border router. t1 is an ASBR with one external, 172.16.10.0/24, type 2, no forwarding address: r1 reaches t1 through r3's type 4 (RFC 2328 16.4).
 - N is 10.0.126.0/24, a bridge in its own container, sw. r1, r2 and r6 are on it, each at metric 10. r2 is the DR and r1 the BDR.
 - Every SRGB is 1000 labels. Each router has an SRLB of its own, 15000 + 100 N, 100 labels: f1's is 15700, s1's 15900. A label from the wrong block shows.
 - The links r5-r6 and r4-r5 are at 1000, and f1-r6 at 30. They keep P and Q apart: with r2 down, r1's repair to r3 is three Adj-SIDs, the first f1's (RFC 9855 5.4).
@@ -36,19 +38,22 @@ At r1, from `show.routes`:
 | To | Protects | Case | Via | Segments |
 | --- | --- | --- | --- | --- |
 | r3 | node r2 | P f1, Q r4, apart (5.4) | f1 | Adj f1-r6, Adj r6-r5, Adj r5-r4, r3's SID in r4's SRGB (24003) |
-| t1 | node r2 | as r3 | f1 | the same, then 24010 |
+| t1, inter-area | node r2 | as r3, exit r3 | f1 | the same, then t1's SID in r3's SRGB (23010) |
+| 172.16.10.0/24, external | node r2 | as r3, exit r3 | f1 | the same as r3's, then IP from r3 |
 | r4 | node r2 | Q is r4 | f1 | Adj f1-r6, Adj r6-r5, Adj r5-r4 |
 | r5 | node r2 | Q is r5 | f1 | Adj f1-r6, Adj r6-r5 |
 | r2 | link N, fallback | P f1, Q r6, adjacent (5.3) | f1 | Adj f1-r6, 26002 |
 | r6 | link N, fallback | P f1, Q r6, adjacent | f1 | Adj f1-r6 |
 | f1 | link eth2 | P r6, Q f1, adjacent | r6 | Adj r6-f1 |
 
-At r6, link protection on N: every loopback behind N goes by f1, a neighbor in P and Q (5.1), with its SID in f1's SRGB (16001 to 16005); f1's own loopback with no label.
+At r6, link protection on N: every loopback behind N goes by f1, a neighbor in P and Q (5.1), with its SID in f1's SRGB (16001 to 16005); f1's own loopback with no label. t1 and its external go to their exit, r3: r3's SID in f1's SRGB (16003), then t1's in r3's (23010), or nothing more for the external.
 
 - Node protection cannot protect the neighbor itself, so r2 takes the link's backup, marked `fallback`. So does r6, r1's other neighbor across N.
 - The link's backup avoids all of N, as RFC 5286 3.3 has it: r1 does not go across N to r6, though r6 is on it.
 - The ring gives no PQ node (5.2) at r1 or r6. The namespace tests have it (`ti_lfa_pq_node`).
 - s1's own router has no SID, so the routes to it carry none.
+- **The exit.** An inter-area or external route is repaired toward its exit, E, in the area, here r3, and `show.routes` gives it as `exit` (`docs/design/ti-lfa-inter-area.md`). When Q is not E, E's Node-SID follows the repair. Then comes the route's Prefix-SID in E's SRGB, if it has one: t1's last label is 23010, in r3's block, where an intra-area repair would end on 24010, in Q's.
+- **What leaves r3.** In the failover with ospfd stopped, while eth1 is still down, r1 pings t1 and 172.16.10.1, and the gate captures on r3's link to s1: t1's packets leave with 30010, t1's index in s1's SRGB, and the external's as plain IP.
 
 ## Failover
 
@@ -75,16 +80,12 @@ Packets are counted by r3's kernel (`Icmp: InEchos` in `/proc/net/snmp`): on a l
 
 ## The simulator's behaviours
 
-s1 runs each behaviour of the catalog (`OSPFv2::Fault::Measured on ospflab, 2026-12-07:
-
-- `srgb_change` on s1's own router: its SRGB moves to 130000. r3 swaps 23010 to 130010 toward s1, t1's index in s1's block. Stopped, 30010 again. The same on t1 changes nothing at r3: r3 pushes the label in its next hop's block, which is s1's.
-- `stale_lsa` on t1: s1 reports t1 gone while t1's LSAs stay. r3 and r1 drop t1, by the two-way check (RFC 2328 16.1). Stopped, r3 has t1 again, and r1 its backup.
-- `flap`, once: s1's hellos stop for 5 s. r3 lost its route to t1 after 4.4 s, its dead interval of 4 s, and had it again at 11.6 s.`) through its HTTP API, one at a time. r3 reaches t1 through s1.
+s1 runs each behaviour of the catalog (`OSPFv2::Fault::BEHAVIOURS`) through its HTTP API, one at a time. r3 reaches t1 through s1.
 
 Measured on ospflab, 2026-12-07:
 
 - `srgb_change` on s1's own router: its SRGB moves to 130000. r3 swaps 23010 to 130010 toward s1, t1's index in s1's block. Stopped, 30010 again. The same on t1 changes nothing at r3: r3 pushes the label in its next hop's block, which is s1's.
-- `stale_lsa` on t1: s1 reports t1 gone while t1's LSAs stay. r3 and r1 drop t1, by the two-way check (RFC 2328 16.1). Stopped, r3 has t1 again, and r1 its backup.
+- `stale_lsa` on t1: s1 reports t1 gone while t1's LSAs stay. r3 and r1 drop t1, by the two-way check (RFC 2328 16.1). r3 then withdraws its type 4 for t1, and r1 drops t1's external too. Stopped, r3 has t1 again, and r1 both routes and their backups.
 - `flap`, once: s1's hellos stop for 5 s. r3 lost its route to t1 after 4.4 s, its dead interval of 4 s, and had it again at 11.6 s.
 
 ## What it does not check
