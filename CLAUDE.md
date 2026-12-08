@@ -125,7 +125,8 @@ test/integration/    two simulators over the in-memory segment, and the
 test/support/        the FRR namespace harness, ti_lfa_lab.rb (TI-LFA's
                      catalog in namespaces, ospfd or FRR),
                      ti_lfa_area_lab.rb (its inter-area entries, an
-                     area per link), frames.rb (raw
+                     area per link), ti_lfa_flex_lab.rb (its
+                     entries per algorithm), frames.rb (raw
                      Ethernet frames sent and captured), netlink probe, and
                      routescope_vocabulary.rb: what routescope reads from ospfd
 test/lab/            the lab tests, in shell: compose, clab, srl, bgp, bfd, sr,
@@ -332,6 +333,7 @@ sudo -E env "PATH=$PATH" bundle exec ruby -Ilib -Itest test/integration/kernel_b
 sudo -E env "PATH=$PATH" OSPFV2_FRR=1 bundle exec ruby -Ilib -Itest test/integration/frr_ti_lfa_test.rb   # TI-LFA's catalog on real routers in namespaces; root, minutes
 sudo -E env "PATH=$PATH" OSPFV2_FRR=1 bundle exec ruby -Ilib -Itest test/integration/frr_ti_lfa_areas_test.rb   # its inter-area entries, in two areas; root, minutes
 sudo -E env "PATH=$PATH" OSPFV2_FRR=1 bundle exec ruby -Ilib -Itest test/integration/kernel_ti_lfa_test.rb   # the packets at the PLR during a repair; root, mpls_iptunnel
+sudo -E env "PATH=$PATH" OSPFV2_FRR=1 bundle exec ruby -Ilib -Itest test/integration/ti_lfa_flex_algo_test.rb   # TI-LFA per algorithm, and its packets while SPF waits; root, mpls_iptunnel
 test/lab/lab_test.sh                         # the compose lab end to end; Docker, minutes
 test/lab/bfd_test.sh                         # the BFD interop lab with FRR, and its gate; containerlab
 test/lab/ti_lfa_test.sh                      # the TI-LFA lab, ospf-tilfa, and its gate; containerlab, MPLS
@@ -343,9 +345,9 @@ of them omitted, on the same day. The lab scripts replace a lab you
 are running; start yours again afterwards. CI runs every tier, in
 `.github/workflows/ci.yml`; a draft pull request runs the unit tests
 only, and the rest once it is marked ready. TI-LFA's tests on real routers
-run in `interop-ti-lfa`, three runners side by side: each file's
+run in `interop-ti-lfa`, four runners side by side: each file's
 `test_core_` tests, ospfd alone, and the mixed ones, FRR as a bystander
-or the ABR with ospfd the PLR. In `interop-frr` they took 15 of its 20
+or the ABR with ospfd the PLR, and TI-LFA per algorithm, ospfd alone. In `interop-frr` they took 15 of its 20
 min (2026-12-08). FRR as the PLR (`test_frr_ti_lfa_*`, held to what FRR
 10.5.1 did) runs only in `interop-ti-lfa-weekly`, on Mondays at 05:00
 UTC and by hand, as routescope's `protocol-conventions.md` amendment 1's
@@ -605,7 +607,8 @@ in `docs/design/ti-lfa-inter-area.md`, approved; 7a, the computation,
 built (#110); 7b, the namespace lab in two areas, built (#113); 7c,
 a second area in `ospf-tilfa`, built (#120)), per
 algorithm (designed in `docs/design/ti-lfa-flex-algo.md`, approved,
-#122; 8a, the computation, built (#125)), holding the alternate. It ports isisd's graph and
+#122; 8a, the computation, built (#125); 8b, the namespace catalog
+and the packets at the PLR, built (#127)), holding the alternate. It ports isisd's graph and
 computation, reads OSPF's areas, network vertices and extended link
 Adj-SIDs, and installs IP backups in the kernel as isisd does. It holds flex-algo's step 10,
 TI-LFA per algorithm. FRR 10.7.1's ospfd, measured there, gives repair

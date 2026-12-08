@@ -1209,6 +1209,8 @@ Later, each after the lab, each its own pull request:
    Its design: `docs/design/ti-lfa-flex-algo.md` (#122), approved
    2026-12-08. 8a built: the computation, with repairs on detection
    (#125), after flex-algo's trees moved onto SPF's schedule (#124).
+   8b built: the catalog in namespaces, and the packets at the PLR
+   while SPF waits (#127).
 9. **Holding the alternate** (RFC 5286 section 4.1, RFC 8333's local
    convergence delay), if a lab shows a micro-loop, as isis #177's did.
    The batched label swap and nexthop objects belong here, as isis

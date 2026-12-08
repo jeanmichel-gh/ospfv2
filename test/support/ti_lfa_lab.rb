@@ -34,6 +34,10 @@ require_relative 'frr_lab'
 # X's interface toward Y is "toY", "toY2" for a second parallel link; its
 # interface on network N is "lanN".
 class TiLfaLab
+  # A capture whose socket was not bound in time: no frames were missed
+  # by forwarding, the capture never ran.
+  class CaptureNotStarted < StandardError; end
+
   ROOT = FrrLab::ROOT
   BASE_SRGB = 16_000
   SRGB_SIZE = 1_000
@@ -385,14 +389,31 @@ class TiLfaLab
 
   def mac(netns, interface) = JSON.parse(`ip -n #{netns} -j link show #{interface}`).first['address']
 
+  # How long a capture may take to bind its socket.
+  CAPTURE_START = 15
+
   # What +netns+ receives on +interface+ while the block runs, not what it
   # sends: each frame as [ether_type, payload octets]. The capture starts
-  # first and stops a second after the block.
+  # first: the block runs once frames.rb says its socket is bound, or the
+  # capture fails to start, an error of its own. It stops a second after
+  # the block.
   def capture(netns, interface)
     file = File.join(@dir, "capture-#{netns}-#{interface}.jsonl")
+    ready = File.join(@dir, "capture-#{netns}-#{interface}.ready")
+    FileUtils.rm_f(ready)
     pid = Process.spawn('ip', 'netns', 'exec', netns, RbConfig.ruby, "#{ROOT}/test/support/frames.rb", 'capture',
-                        interface, %i[out err] => file)
-    sleep 1.5
+                        interface, ready, %i[out err] => file)
+    started = wait_for(CAPTURE_START) { File.exist?(ready) || Process.wait(pid, Process::WNOHANG) }
+    unless started && File.exist?(ready)
+      begin
+        Process.kill('TERM', pid)
+        Process.wait(pid)
+      rescue Errno::ESRCH, Errno::ECHILD
+        nil
+      end
+      raise CaptureNotStarted, "capture on #{netns} #{interface} did not start in #{CAPTURE_START} s: " \
+                               "#{File.read(file).lines.last(5).join.strip.inspect}"
+    end
     yield
     sleep 1
     Process.kill('TERM', pid)

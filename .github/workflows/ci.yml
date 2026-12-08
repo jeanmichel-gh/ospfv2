@@ -124,6 +124,8 @@ jobs:
   # - every other test (mixed): FRR as a bystander or the ABR with ospfd
   #   the PLR, a mixed-vendor forwarding claim, so on every pull request,
   #   and the checks that each entry has FRR's answer.
+  # flex is TI-LFA per algorithm (ti-lfa-flex-algo.md, step 8b): ospfd
+  # alone, since no FRR ospfd takes part in a flexible algorithm.
   # test/unit/ci_ti_lfa_test.rb holds every test to exactly one part.
   interop-ti-lfa:
     name: interop-ti-lfa (${{ matrix.part }})
@@ -140,6 +142,8 @@ jobs:
               test/integration/kernel_ti_lfa_test.rb
           - part: areas-core
             run: test/integration/frr_ti_lfa_areas_test.rb --name=/^test_core_/
+          - part: flex
+            run: test/integration/ti_lfa_flex_algo_test.rb
           - part: mixed
             run: |
               test/integration/frr_ti_lfa_test.rb --ignore-name=/^test_(core|frr_ti_lfa)_/

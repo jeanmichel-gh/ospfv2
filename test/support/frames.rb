@@ -7,9 +7,11 @@
 #   ruby frames.rb send IFACE DST_MAC FRAMES.json
 #     FRAMES: [[ether_type, payload hex], ...], each sent from IFACE's
 #     own address to DST_MAC, 50 ms apart.
-#   ruby frames.rb capture IFACE
+#   ruby frames.rb capture IFACE [READY]
 #     Prints each frame IFACE receives, not those it sends, as a JSON
-#     line [ether_type, payload hex], until SIGTERM.
+#     line [ether_type, payload hex], until SIGTERM. Once its socket is
+#     bound, writes the file READY, if given: frames from then on are
+#     captured.
 #
 # Root, for the packet socket.
 
@@ -39,6 +41,7 @@ when 'send'
 when 'capture'
   $stdout.sync = true
   trap('TERM') { exit }
+  File.write(rest[0], "#{Process.pid}\n") if rest[0]
   loop do
     data, addr = sock.recvfrom(65_535)
     next if addr.to_sockaddr.getbyte(10) == PACKET_OUTGOING
@@ -47,5 +50,5 @@ when 'capture'
     puts JSON.generate([data.byteslice(12, 2).unpack1('n'), data.byteslice(14..).unpack1('H*')])
   end
 else
-  abort "usage: #{$PROGRAM_NAME} send IFACE DST_MAC FRAMES.json | capture IFACE"
+  abort "usage: #{$PROGRAM_NAME} send IFACE DST_MAC FRAMES.json | capture IFACE [READY]"
 end
