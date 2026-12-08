@@ -545,7 +545,9 @@ routers and FRR in a ring with a broadcast network, its gate
 `test/lab/ti_lfa_test.sh` and CI's `ti_lfa` job. Its lab found a gap,
 fixed in `docs/design/ti-lfa-held-backups.md`: a route still out of an
 interface that lost carrier keeps its backup until SPF moves it,
-through RFC 8405's long delay. Steps 7 to 9 are
+through RFC 8405's long delay. And on BFD Down or the dead interval it
+takes the repair at once, IP and label routes
+(`docs/design/ti-lfa-repair-on-detection.md`). Steps 7 to 9 are
 next, each its own pull request: inter-area and external routes (designed
 in `docs/design/ti-lfa-inter-area.md`, approved; 7a, the computation, in
 its pull request), per algorithm, holding the alternate. It ports isisd's graph and computation, reads

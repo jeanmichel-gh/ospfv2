@@ -1,6 +1,8 @@
 # TI-LFA: the repair taken at detection
 
-Status: draft, for the owner's approval. It follows
+Status: approved by the owner, 2026-12-08, with the recommended answers;
+answer 4 taken from RFC 9855 section 7.1 once read. Built; "As built"
+below says where the build differs from the draft. It follows
 `docs/design/ti-lfa-held-backups.md`, whose "Not changed" left this gap
 open, and comes before step 9 of `docs/design/ti-lfa.md`, holding the
 alternate.
@@ -80,9 +82,8 @@ An adjacency on an interface with TI-LFA fails when:
 - its interface goes down or is removed: carrier loss (step 2c).
 
 The instance keeps the failed adjacencies, as `[interface, neighbor
-address]`, until the next SPF run. Each SPF run clears them: its table
-no longer uses them. A neighbor that comes back to Full triggers SPF
-already, so it clears itself.
+address]`, until the neighbor is Full again. A repair lasts while a
+route still goes through one, so it ends when SPF moves the route.
 
 ### The backups through it
 
@@ -101,31 +102,41 @@ For each route with a next hop through a failed adjacency:
 - **Some next hops survive** (`Ecmp`): the failed ones leave the route.
   RFC 5286 section 4, step 1.
 - **None survive, and it has a held `Backup`**: the route is repaired.
-  The IP route's primary at metric 20 leaves the kernel, and its backup
-  at 120, already there, takes the traffic. The label route for its
-  Prefix-SID swaps to the backup's next hop and stack.
+  The IP route at metric 20 takes the backup's next hop and labels, in
+  place; its backup at 120 stays. The label route for its Prefix-SID
+  swaps to the backup's next hop and stack.
 - **None survive, and no backup**: nothing changes until SPF, as today.
 
 The label stack for a label route follows RFC 9855 section 7.1. The
 in-label is swapped for the repair's labels, which already end with the
-destination's SID in Q's SRGB when Q is not the destination. When Q is
-the destination, the IP backup ends without it, and the label route
-needs a rule of its own: question 4. The tests pin each case on the
-`ti_lfa` catalog. `Fib::Label` today carries one out label
+destination's SID in Q's SRGB when Q is not the destination (rule 2).
+Rule 1: when the SID asks for PHP (NP clear, RFC 8665 section 5) and the
+list ends with an Adj-SID onto the destination's penultimate node, the
+SID is popped. When Q is the destination itself, rule 2 would push the
+destination's own SID in its own SRGB; under PHP the destination
+expects no label (RFC 8665 section 5: "Any upstream neighbor of the
+Prefix-SID originator MUST pop the Prefix-SID"), and ospfd installs none
+for its own PHP SID, so it is popped there too. With NP set it is
+pushed. `Fib::Label` today carries one out label
 per next hop. It gains a stack, as `Fib::Route` already has for
 backups, and `fib/netlink.rb` encodes it as `RTA_NEWDST` with several
 labels.
 
 ### Where it lives
 
-- `Instance`: the failed adjacencies, set from `neighbor_changed` and
-  `remove_interface`, cleared in `replace_routes`. A failure posts
-  `compute_labels`, so the repair goes in on the next turn of the loop,
-  not at the next SPF.
-- `TiLfa::Backups`: `hold` by failed adjacency, and `#repairs`, the
-  routes repaired now, by destination.
-- `Fib::Manager#wanted` and `#wanted_labels`: leave out a repaired
-  route's failed hops and primary, and swap its label route.
+- `Instance`: the failed adjacencies, set in `neighbor_changed` when a
+  neighbor leaves Full, deleted when it is Full again. A failure on a
+  TI-LFA interface posts `compute_labels`, so the repair goes in on the
+  next turn of the loop, not at the next SPF.
+- `TiLfa::Backups`: `hold` by failed adjacency, `#repairs` (the routes
+  repaired now, by destination), `#surviving` (ECMP's hops left) and
+  `#label_repairs` (in-label to next hop and stack).
+- `SrLabels#in_labels`: each Prefix-SID's in-label, with or without an
+  entry. A route whose only neighbor failed has no entry (no neighbor to
+  label for), and its label route left the kernel at BFD Down; the
+  repair puts it back.
+- `Fib::Manager#wanted` and `#wanted_labels`: a repaired route's next
+  hop, an ECMP route's surviving hops, a repaired label route.
 - No change to `Spf`, the back-off or origination.
 
 ## What the views say
@@ -133,41 +144,70 @@ labels.
 Additive only.
 
 - `show.routes`: a repaired route's `backup` gains `active: true`.
-- `show.fib`: the primary's row is gone while the route is repaired,
-  and the backup's row says `active: true`.
-- `show.labels`: a swapped label route's next hop says `backup: true`.
+- `show.fib`: the route's row says `repair: true` and has the backup's
+  next hop.
+- `show.labels`: a swapped label route's next hop says `backup: true`,
+  and its `backup` gains `active: true`. A label route with no entry
+  gets its row from the repair.
 - The `ti_lfa` event, its existing kind, once per failure: "TI-LFA:
   repairing N routes after BFD down of 10.255.0.2 on eth1", with
   `repair: { interface:, neighbor:, reason:, routes: }`. And once when
-  SPF ends the repair.
-- ospf-cli's `show route` forms: "TI-LFA backup, active" on the line.
+  SPF ends the repair: "TI-LFA: repair over, SPF moved N routes",
+  `repair: { ended: true, routes: }`.
+- ospf-cli's `show route` and `show ip route`: "TI-LFA repair until
+  SPF, push L" on the route's line.
 
 ## Tests
 
-On the fake clock, each failing before the change:
+On the fake clock, each failing before the change or when the change
+is broken on purpose:
 
-- `test/unit/daemon/ti_lfa_test.rb`: SPF in its long wait, as the
-  held-backups test. Kill 2.2.2.2 with "BFD down", eth1 still up. One
-  turn of the loop later, before SPF: the primary to 2.2.2.2/32 is out
-  of `Fib::Memory`, the backup at 120 stays, and the label route for
-  16002 goes out eth2 with the backup's stack. After the long delay,
-  SPF puts the new primary in and the repair ends.
-- The same with the dead interval, and on a broadcast interface where
-  one neighbor dies and another stays.
-- Carrier loss: the label route is swapped too, not only the IP route.
-- ECMP: the failed hop leaves, the other stays, no backup used.
-- A backup whose own exit failed too: no repair.
-- `TiLfa::Backups`: `hold` and `#repairs` on the ring, by adjacency.
+- `test/unit/daemon/ti_lfa_test.rb`,
+  `test_bfd_down_in_the_long_wait_takes_the_repair`: SPF in its long
+  wait, the LAN silent, 2.2.2.2 killed with "BFD down", eth1 still up.
+  Within a second, before SPF: the route and the label route to
+  2.2.2.2 go out eth2 pushing 18002, the backup stays, the views and
+  ospf-cli say so, the event counts 2 routes. After the long delay SPF
+  moves the route, and the repair ends.
+- `test_carrier_loss_in_the_long_wait_keeps_the_backup` and
+  `test_carrier_loss_converges_at_once` now see the kernel route
+  repaired at once on carrier loss.
+- `test/unit/core/ti_lfa_backups_test.rb`:
+  `test_bfd_down_takes_the_repair_at_once` on the ring (point to point,
+  the label route's stack, the event, the end);
+  `test_a_gone_interface_holds_its_backups` (repairs, and the ECMP
+  route's surviving hop); `test_a_held_backup_needs_its_own_way_out`
+  (no repair); `test_a_repaired_label_route_by_rfc_9855_7_1` (rule 1,
+  rule 2, Q the destination with NP clear and set).
+- `test/unit/fib/netlink_test.rb`: a swap to a stack, the octets
+  iproute2 sends for `ip -M route add 16004 as 18005/17004`, and read
+  back.
+
+Not tested on its own: the dead interval, which takes the same path as
+BFD (a neighbor leaving Full).
 
 The `ospf-tilfa` gate drops its quiet wait before the BFD case, and
-holds it to its bound, 200, in the long wait.
+holds it to its bound, 200.
+
+## As built
+
+- The IP route is repaired in place, at its own metric, rather than
+  deleted so the backup at 120 takes over. One netlink replace either
+  way, and it works when the kernel backups are off (the sysctls
+  refused).
+- The failed adjacencies are not cleared at the next SPF run. SPF reads
+  our router-LSA, which still lists a dead neighbor until it is sent
+  again, up to MinLSInterval later (RFC 2328 section 12.4), so a run
+  before then keeps the route on it. A failure lasts until the neighbor
+  is Full again, and a repair while a route goes through it.
+- Question 4's answer is RFC 9855 section 7.1's, above, not the draft's.
 
 ## Not changed
 
 - An interface without TI-LFA: nothing repaired, not even the ECMP hop.
   That would change convergence for every user, so it waits for a
   reason to.
-- When the repair ends: at the next SPF, as today. Keeping it past SPF
+- When the repair ends: when SPF moves the route. Keeping it past SPF
   (RFC 5286 section 4.1, RFC 8333) is step 9.
 - The simulator: it has no TI-LFA.
 

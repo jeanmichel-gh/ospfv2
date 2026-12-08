@@ -105,6 +105,7 @@ module OSPFv2
             row = { prefix: (e.want || e.have).dest_s, state: e.state, error: e.error, metric: e.key[2],
                     want: e.want && fib_hops(e.want, backup: e.backup), have: e.have && fib_hops(e.have, backup: e.backup),
                     path_type: x&.path_type, cost: x&.cost, type2_cost: x&.type2_cost }
+            row = row.merge(repair: true) if !e.backup && r.ti_lfa_backups&.repairs&.key?(row[:prefix])
             e.backup ? row.merge(backup: true) : row
           end
           out = base.merge(holding: f.holding?, repairs: f.repairs, last_reconcile: f.last_reconcile&.utc&.iso8601,
@@ -216,10 +217,25 @@ module OSPFv2
         on_loop do |r|
           t = r&.sr_labels or next []
           backups = r.ti_lfa_backups&.labels || {}
-          t.entries.values.sort_by(&:label).map do |e|
-            row = { label: e.label, kind: e.kind.to_s, fec: e.fec, op: e.op.to_s, algorithm: e.algorithm,
-                    next_hops: e.next_hops.map { |h| { address: h[:address], interface: h[:interface], label: h[:out_label] } } }
-            (b = backups[e.label]) ? row.merge(backup_fields(r, b)) : row
+          repairs = r.ti_lfa_backups&.label_repairs || {}
+          rows = t.entries.values.map do |e|
+            { label: e.label, kind: e.kind.to_s, fec: e.fec, op: e.op.to_s, algorithm: e.algorithm,
+              next_hops: e.next_hops.map { |h| { address: h[:address], interface: h[:interface], label: h[:out_label] } } }
+          end
+          # A repaired label route has the repair's next hop, marked
+          # backup; one whose only neighbor failed has no entry, and gets
+          # its row from the repair.
+          fecs = t.in_labels.invert
+          (repairs.keys - t.entries.keys).each do |label|
+            rows << { label: label, kind: 'prefix_sid', fec: fecs[label], op: 'swap', algorithm: 0 }
+          end
+          rows.sort_by { _1[:label] }.map do |row|
+            if (i, g, stack = repairs[row[:label]])
+              row = row.merge(op: stack.empty? ? 'php' : 'swap',
+                              next_hops: [{ address: Core::Addr.to_s(g), interface: i,
+                                            label: stack.empty? ? Fib::IMPLICIT_NULL : Fib::Route.label(stack), backup: true }])
+            end
+            (b = backups[row[:label]]) ? row.merge(backup_fields(r, b)) : row
           end
         end
       end
@@ -303,6 +319,9 @@ module OSPFv2
           out[:exit] = name.(b.exit) if b.exit
           out[:fallback] = true if b.fallback
           out[:held] = true if b.held
+          # Taken now: its route's next hops failed, and SPF has not moved
+          # it yet (docs/design/ti-lfa-repair-on-detection.md).
+          out[:active] = true if r.ti_lfa_backups&.repairs&.value?(b)
           { backup: out }
         when Core::TiLfa::Backups::Ecmp then { backup: { ecmp: true } }
         else { unprotected: b.reason.to_s }

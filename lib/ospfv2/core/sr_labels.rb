@@ -52,7 +52,7 @@ module OSPFv2
       # +algorithms+, its Node-SID +index+ on +prefix+, or nil.
       Node = Struct.new(:area, :router_id, :srgb, :srlb, :algorithms, :index, :prefix, :self, keyword_init: true)
 
-      attr_reader :entries, :out_labels, :sids, :nodes, :findings, :problems
+      attr_reader :entries, :out_labels, :sids, :nodes, :findings, :problems, :in_labels
 
       # Each flexible algorithm's Prefix-SIDs: { [N, "p/len"] => { index:, label: } },
       # label nil when no label route was made.
@@ -78,6 +78,10 @@ module OSPFv2
         @entries = {}
         @out_labels = {} # "p/len" => { [interface, gateway] => label }
         @sids = {}       # "p/len" => { index:, flags:, advr: }
+        # "p/len" => our in-label for its algorithm 0 Prefix-SID, with or
+        # without an entry: a route whose only neighbor just failed has
+        # none, and TI-LFA's repair gives it one (TiLfa::Backups).
+        @in_labels = {}
         @nodes = {}      # [area id, router id string] => Node
         @findings = []
         @problems = []
@@ -105,6 +109,7 @@ module OSPFv2
           r = routes.first
           label = SrLabels.label_at(own, index)
           next problem("#{r.dest_s}: index #{index} is past our SRGB") unless label
+          @in_labels[r.dest_s] = label unless Addr.to_i(@sids[r.dest_s][:advr]) == @me
           prefix_entry(r, @sids[r.dest_s], label)
         end
         taken = by_index.keys.to_h { [_1, 0] }

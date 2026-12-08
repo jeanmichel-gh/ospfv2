@@ -230,8 +230,9 @@ class TestDaemonTiLfa < Test::Unit::TestCase
     daemon(BASE + TI_LFA)
     @system.carrier('eth1', false)
     to_b = -> { kernel[[Core::Addr.to_i('2.2.2.2'), 32, 20]]&.next_hops }
-    assert @loop.run_until(1) { to_b.() == [['eth2', Core::Addr.to_i('10.0.13.2'), 18_002]] }, to_b.().inspect
-    assert_nil backup_route
+    moved = -> { @d.instance.routes[[Core::Addr.to_i('2.2.2.2'), 32]].next_hops.map(&:interface) == ['eth2'] }
+    assert @loop.run_until(1) { moved.() && backup_route.nil? }, to_b.().inspect
+    assert_equal [['eth2', Core::Addr.to_i('10.0.13.2'), 18_002]], to_b.()
     label = @d.views.labels.find { _1[:fec] == '2.2.2.2/32' }
     assert_equal ['eth2'], label[:next_hops].map { _1[:interface] }, 'the label route too'
   end
@@ -240,9 +241,10 @@ class TestDaemonTiLfa < Test::Unit::TestCase
   # (docs/design/ti-lfa-held-backups.md). The change put SPF in the RFC
   # 8405 back-off's long wait, and our router-LSA within MinLSInterval
   # (RFC 2328 section 12.4) of its last origination. The route to
-  # 2.2.2.2 stays on eth1 until SPF runs, 5 s later, and its backup stays
-  # in the kernel all that time. Then SPF moves the route to eth2 and the
-  # backup goes.
+  # 2.2.2.2 stays on eth1 in the table until SPF runs, 5 s later, and its
+  # backup stays in the kernel all that time. The kernel route takes the
+  # backup's next hop at once (docs/design/ti-lfa-repair-on-detection.md).
+  # Then SPF moves the route to eth2 and the backup goes.
   def test_carrier_loss_in_the_long_wait_keeps_the_backup
     daemon(BASE + TI_LFA)
     assert_empty @d.configure(['set protocols ospf area 0 interface eth2 metric 11'])
@@ -256,18 +258,74 @@ class TestDaemonTiLfa < Test::Unit::TestCase
     assert @loop.run_until(1) { !@d.instance.interfaces.key?('eth1') }
     @loop.advance(1)
     assert spf.pending?, 'SPF waits out the long delay'
-    assert_equal [['eth1', Core::Addr.to_i('10.0.0.2'), nil]], to_b.(), 'the route still goes out eth1'
+    assert_equal ['eth1'], @d.instance.routes[[Core::Addr.to_i('2.2.2.2'), 32]].next_hops.map(&:interface),
+                 'the table still goes out eth1'
+    assert_equal held, to_b.(), 'the kernel route is repaired'
     assert_equal held, backup_route&.next_hops, 'its backup is still in the kernel'
     assert_equal({ address: '10.0.13.2', interface: 'eth2', labels: [18_002], case: 'neighbor', protects: 'link',
-                   path: ['1.1.1.1', '3.3.3.3', '2.2.2.2'], p: '3.3.3.3', q: '3.3.3.3', held: true },
+                   path: ['1.1.1.1', '3.3.3.3', '2.2.2.2'], p: '3.3.3.3', q: '3.3.3.3', held: true, active: true },
                  route('2.2.2.2/32')[:backup])
     row = @d.views.ti_lfa[:areas]['0.0.0.0'][:protecting].first
     assert_equal ['eth1', true], row.values_at(:interface, :held)
-    ev = @loop.call { @d.instance.events.select { _1.kind == :ti_lfa } }.last
+    ev = @loop.call { @d.instance.events.select { _1.kind == :ti_lfa && _1.data[:protecting] } }.last
     assert_match(/held until SPF/, ev.message)
-    assert @loop.run_until(6) { to_b.() == [['eth2', Core::Addr.to_i('10.0.13.2'), 18_002]] }, to_b.().inspect
-    assert_nil backup_route, 'SPF moved the route: nothing left to hold'
+    assert @loop.run_until(6) { backup_route.nil? }, backup_route.inspect
+    assert_equal [['eth2', Core::Addr.to_i('10.0.13.2'), 18_002]], to_b.(), 'SPF moved the route'
     assert_empty @d.views.ti_lfa[:areas].values.flat_map { _1[:protecting] }
+  end
+
+  # The label route for 2.2.2.2's Prefix-SID in our SRGB, as the kernel
+  # holds it.
+  def label_to_b
+    label = @loop.call { @d.instance.sr_labels.in_labels['2.2.2.2/32'] }
+    @d.fib.backend.labels[label]&.next_hops
+  end
+
+  # SPF in its long wait, as above. Then the LAN goes silent, carrier
+  # kept, and BFD says Down (docs/design/ti-lfa-repair-on-detection.md):
+  # ospfd kills 2.2.2.2 (RFC 5882 section 10.1.2). The kernel would keep
+  # the route out eth1, so ospfd takes the repair itself, at once (RFC
+  # 5286 section 4, RFC 9855 section 1): the route and its label route go
+  # out eth2 with the backup's labels. SPF, 5 s later, ends the repair.
+  def test_bfd_down_in_the_long_wait_takes_the_repair
+    daemon(BASE + TI_LFA)
+    assert_equal [['eth1', Core::Addr.to_i('10.0.0.2'), nil]], label_to_b, 'PHP toward 2.2.2.2'
+    assert_empty @d.configure(['set protocols ospf area 0 interface eth2 metric 11'])
+    assert @d.commit[:ok]
+    spf = @d.instance.spf
+    assert @loop.run_until(5) { spf.state == :long_wait && !spf.pending? }, spf.state.inspect
+    @hubs['eth1'].drop_if { true }
+    @loop.call do
+      nbr = @d.instance.interfaces['eth1'].neighbors.each_value.find { _1.router_id == Core::Addr.to_i('2.2.2.2') }
+      nbr.kill(Core::Bfd::EVENT)
+    end
+    to_b = -> { kernel[[Core::Addr.to_i('2.2.2.2'), 32, 20]]&.next_hops }
+    repaired = [['eth2', Core::Addr.to_i('10.0.13.2'), 18_002]]
+    assert @loop.run_until(1) { to_b.() == repaired }, to_b.().inspect
+    assert spf.pending?, 'SPF waits out the long delay'
+    assert @d.instance.interfaces['eth1'].up?, 'carrier kept'
+    assert_equal repaired, label_to_b, "2.2.2.2's SID in 3.3.3.3's SRGB (RFC 9855 section 7.1)"
+    assert_equal repaired, backup_route&.next_hops, 'the backup stays'
+    assert_equal true, route('2.2.2.2/32')[:backup][:active]
+    ev = @loop.call { @d.instance.events.select { _1.kind == :ti_lfa && _1.data[:repair] } }.last
+    # 2.2.2.2/32 and 10.0.23.0/30: at metric 11 on eth2, the latter is no
+    # longer ECMP.
+    assert_match(/repairing 2 routes after BFD down of 2\.2\.2\.2 on eth1/, ev.message)
+    assert_equal({ interface: 'eth1', neighbor: '2.2.2.2', reason: 'BFD down', routes: 2 }, ev.data[:repair])
+    assert_equal true, @d.views.fib[:routes].find { _1[:prefix] == '2.2.2.2/32' && _1[:metric] == 20 }[:repair]
+    row = @d.views.labels.find { _1[:fec] == '2.2.2.2/32' }
+    assert_equal [{ address: '10.0.13.2', interface: 'eth2', label: 18_002, backup: true }], row[:next_hops]
+    assert_equal true, row[:backup][:active]
+    sh = CommandLine::Shell.new(CommandLine::LocalClient.new(Daemon::Api.new(@d, path: '/unused')))
+    assert_match(%r{^2\.2\.2\.2/32 +\*\[OSPF/10\] metric 20, TI-LFA repair until SPF, push 18002$},
+                 sh.execute('show route protocol ospf'))
+    assert_match(/via 10\.0\.13\.2, eth2, TI-LFA repair until SPF, push 18002$/, sh.execute('show ip route ospf'))
+    # SPF moves the route: the same next hop, now the primary's own.
+    assert @loop.run_until(6) { !spf.pending? && @d.instance.routes[[Core::Addr.to_i('2.2.2.2'), 32]].next_hops.map(&:interface) == ['eth2'] }
+    assert_equal repaired, to_b.()
+    assert_nil backup_route
+    refute route('2.2.2.2/32').key?(:backup)
+    assert_equal repaired, label_to_b
   end
 
   # ---- step 3: node protection ----
