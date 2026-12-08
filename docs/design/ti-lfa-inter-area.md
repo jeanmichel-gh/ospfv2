@@ -1,7 +1,8 @@
 # TI-LFA step 7: inter-area and external routes
 
 Status: approved by the owner, 2026-12-07, with the recommended answer
-to each open question. Step 7 of `docs/design/ti-lfa.md`.
+to each open question. Step 7 of `docs/design/ti-lfa.md`. 7a built
+(#110), 7b built (#113); 7c waits on open question 3.
 
 ## What step 7 is
 
