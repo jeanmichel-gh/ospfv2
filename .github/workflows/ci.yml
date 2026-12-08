@@ -102,6 +102,8 @@ jobs:
       - run: sudo modprobe mpls_router && sudo modprobe mpls_iptunnel && test -e /proc/sys/net/mpls/platform_labels
       - run: sudo -E env "PATH=$PATH" OSPFV2_FRR=1 bundle exec ruby -Ilib -Itest test/integration/frr_ti_lfa_test.rb
       - run: sudo -E env "PATH=$PATH" OSPFV2_FRR=1 bundle exec ruby -Ilib -Itest test/integration/kernel_ti_lfa_test.rb
+      # Its inter-area and external routes in two areas (ti-lfa-inter-area.md, step 7b).
+      - run: sudo -E env "PATH=$PATH" OSPFV2_FRR=1 bundle exec ruby -Ilib -Itest test/integration/frr_ti_lfa_areas_test.rb
       - run: sudo -E env "PATH=$PATH" bundle exec ruby -Ilib -Itest test/integration/netlink_test.rb
 
   docker:

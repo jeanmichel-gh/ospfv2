@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 require 'test/unit'
-require_relative '../support/ti_lfa_lab'
+require_relative '../support/ti_lfa_area_lab'
 
 # The packets at the PLR (Fault::TI_LFA_PACKETS; docs/design/ti-lfa.md,
 # step 5c), on real routers in network namespaces
@@ -19,10 +19,17 @@ require_relative '../support/ti_lfa_lab'
 # destination's label in Q's SRGB (RFC 9855 6.1, 7.1), unless GAPS names
 # why not; a :record entry must do what RECORDED says, as Linux did here.
 #
+# The same packets go to an inter-area route (docs/design/ti-lfa-inter-area.md,
+# step 7b): ti_lfa_ia_one_abr, S in area 1, D behind the ABR B in the
+# backbone. Its repair goes through C toward the exit B, then D's label
+# in B's SRGB (RFC 9855 7.1).
+#
 # Root, iproute2, and the MPLS modules (mpls_router, mpls_iptunnel). Runs
 # only with OSPFV2_FRR=1, as the other namespace tests.
 class TestKernelTiLfa < Test::Unit::TestCase
   TOPOLOGY = :ti_lfa_pq_node
+  # An inter-area entry: the lab, its PLR's failed neighbor and first hop.
+  AREAS = :ti_lfa_ia_one_abr
 
   # Where the core falls short of the RFC, and why. A packet named here
   # must be dropped; once the gap closes, the test fails and says so.
@@ -58,39 +65,40 @@ class TestKernelTiLfa < Test::Unit::TestCase
 
   def destination = @lab.destination_prefix.split('/').first
 
-  def labels
-    { destination: @lab.srgb('S') + @lab.number('D'), adj: @lab.plr_adj_sid('F'), unknown: 99_999 }
+  def labels(failed, to)
+    { destination: @lab.srgb('S') + @lab.number(to), adj: @lab.plr_adj_sid(failed), unknown: 99_999 }
   end
 
-  # Stops S's daemons, takes S-F's carrier, waits for the core's kernel
-  # to take the backup, sends every packet from H, and returns, per
-  # entry, what reached A and what came back to H.
-  def during_repair(frr: [])
-    @lab = TiLfaLab.new("kp#{Process.pid % 1000}", TOPOLOGY, frr: frr, sender: true).start
+  # Stops S's daemons, takes the carrier of S's link to +failed+, waits
+  # for the core's kernel to take the backup through +first+, sends every
+  # packet from H, and returns, per entry, what reached +first+ and what
+  # came back to H. +to+ is the destination's system.
+  def during_repair(frr: [], lab: TiLfaLab, name: TOPOLOGY, failed: 'F', first: 'A', to: 'D')
+    @lab = lab.new("kp#{Process.pid % 1000}", name, frr: frr, sender: true).start
     @lab.settled_repair
     unless @lab.frr?('S')
       ok = @lab.wait_for(30) { @lab.plr_kernel_routes.size == 2 }
       assert ok, "S's kernel holds the route and its backup: #{@lab.plr_kernel_routes.inspect}"
     end
     frames = OSPFv2::Fault.ti_lfa_packet_names.map do
-      OSPFv2::Fault.ti_lfa_packet(_1, src: '10.9.0.2', dst: destination, labels: labels)
+      OSPFv2::Fault.ti_lfa_packet(_1, src: '10.9.0.2', dst: destination, labels: labels(failed, to))
     end
     @kernel_before = @lab.plr_kernel_routes
     @lab.freeze('S')
-    @lab.far_end_down('S', 'F')
+    @lab.far_end_down('S', failed)
     if @lab.frr?('S')
       sleep 1
     else
-      assert @lab.wait_for(5) { @lab.route_get('S', destination).include?('dev toA') }, 'the kernel takes the backup'
+      assert @lab.wait_for(5) { @lab.route_get('S', destination).include?("dev to#{first}") }, 'the kernel takes the backup'
     end
     at_h = nil
-    at_a = @lab.capture(@lab.ns('A'), 'toS') { at_h = @lab.capture(@lab.sender_ns, 'toS') { @lab.send_from_sender(frames) } }
+    at_a = @lab.capture(@lab.ns(first), 'toS') { at_h = @lab.capture(@lab.sender_ns, 'toS') { @lab.send_from_sender(frames) } }
     at_a = at_a.filter_map { TiLfaLab.read_frame(*_1) }.select { _1[:packet] }
     back = at_h.filter_map { TiLfaLab.read_frame(*_1) }.select { _1[:icmp] }
     OSPFv2::Fault.ti_lfa_packet_names.to_h do |name|
       a = at_a.find { _1[:packet] == name }
       b = back.find { _1[:quotes] == name }
-      [name, { at_a: a && { segments: @lab.segments_of(a[:labels], 'A'), ttl: a[:ttl] }, back: b && [b[:icmp], name] }]
+      [name, { at_a: a && { segments: @lab.segments_of(a[:labels], first), ttl: a[:ttl] }, back: b && [b[:icmp], name] }]
     end
   ensure
     @lab&.thaw('S')
@@ -104,7 +112,25 @@ class TestKernelTiLfa < Test::Unit::TestCase
   # Every packet, in one failure: the repair for those the RFC asks it
   # of, and the rest as recorded.
   def test_the_packets_at_the_plr_during_a_repair
-    got = during_repair
+    held(during_repair, repair)
+  end
+
+  # The repair of AREAS's route as the first hop reads it: toward the
+  # exit, then the route's Prefix-SID in the exit's SRGB.
+  def area_repair
+    e = OSPFv2::Fault.ti_lfa_area_entry(AREAS)[:expect]
+    @lab.segments_of(e[:labels], e[:first_hop])
+  end
+
+  # The same packets to an inter-area route: the repair toward the exit
+  # B, then D's label in B's SRGB (RFC 9855 7.1).
+  def test_the_packets_at_the_plr_on_an_inter_area_route
+    got = during_repair(lab: TiLfaAreaLab, name: AREAS, failed: 'A', first: 'C', to: 'D')
+    assert_equal [[:node, 'B'], [:node, 'D']], area_repair
+    held(got, area_repair)
+  end
+
+  def held(got, repair)
     OSPFv2::Fault.ti_lfa_packets.each do |p|
       name = p[:name]
       if p[:expect] == :repair && !GAPS.key?(name)

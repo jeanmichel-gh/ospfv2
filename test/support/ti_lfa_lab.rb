@@ -50,8 +50,9 @@ class TiLfaLab
   DEAD = 10
 
   # One interface: its name, address/len, type, cost, priority, peer (a
-  # system or a network), and its number among its links to that peer.
-  Iface = Struct.new(:name, :address, :type, :cost, :priority, :peer, :n, keyword_init: true)
+  # system or a network), its number among its links to that peer, and
+  # its area (TiLfaAreaLab; nil is the backbone).
+  Iface = Struct.new(:name, :address, :type, :cost, :priority, :peer, :n, :area, keyword_init: true)
 
   attr_reader :entry, :systems, :dir
 
