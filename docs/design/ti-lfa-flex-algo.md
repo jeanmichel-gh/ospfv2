@@ -122,48 +122,71 @@ keeps it until SPF moves it, as algorithm 0's does. Held backups
 (`ti-lfa-held-backups.md`, `ti-lfa-lsdb-first.md`) are kept per
 algorithm.
 
+A label route has no backup in the kernel before the failure: Linux's
+MPLS routes have no metric, so there is no second route to fall back
+to (`ti-lfa.md`, "The data plane"). With ospfd stopped, N's traffic
+through a dead link is dropped until ospfd runs. This is so for
+algorithm 0's label routes today.
+
 ### 5. A held backup and N's constraints
 
-A held backup was computed on an earlier graph of N. While it is held,
-N can change under it without its number changing: another FAD wins,
-ospfd stops taking part, a router stops taking part, or a link's
-attributes change so that N prunes it. A held backup that kept pushing
-the Adj-SID of a link N now prunes would break RFC 9350 section 14.1's
-"MUST NOT use an Adjacency SID that belongs to a link that has been
-pruned".
+A held backup was computed on an earlier graph of N, and encoded with
+the labels of that time. While it is held, N can change under it
+without its number changing: another FAD wins, ospfd stops taking
+part, a router stops taking part, or a link's attributes change so that
+N prunes it. The labels can change too: an adjacency comes back with
+another Adj-SID, or a router on the repair moves its SRGB. A held
+backup that kept pushing the Adj-SID of a link N now prunes would break
+RFC 9350 section 14.1's "MUST NOT use an Adjacency SID that belongs to
+a link that has been pruned"; one that kept an old label would send the
+packet somewhere else, or nowhere.
 
 So each computation checks every held backup of N, cached or being
-taken as a repair, against N as it is now:
+taken as a repair, against N as it is now, in two parts.
+
+**Its constraints and segments.**
 
 - **N itself.** The held backup records N's winning FAD (its
   originator and its content) and that ospfd took part. If either
-  changed, every held backup of N is dropped.
-- **Its segments.** Each Adj-SID it pushes must be an edge of N's
+  changed, every held backup of N fails.
+- **Each segment.** Each Adj-SID it pushes must be an edge of N's
   current graph, in the direction it is used, with the same link key.
   Each router whose Node-SID it pushes must still take part in N and
-  still have a Node-SID for N, with the same index. Its first hop's
-  link must still be an edge.
+  still have a Node-SID for N. Its first hop's link must still be an
+  edge.
 
-A held backup that fails is dropped:
+**Its labels.** A held backup keeps its segments as identities,
+`[:adj, X, Y, key]` and `[:node, X]`, beside its labels. A backup that
+passes the first part is encoded again from them with the bindings of
+now: each Adj-SID as its owner advertises it now; each Node-SID as its
+index in the SRGB of the router that receives it, as that router
+advertises it now; the destination's Prefix-SID for N in Q's SRGB now.
+
+- If any binding is missing, the backup fails.
+- If the new stack differs from the held one, the held backup takes
+  the new stack. Its path and segments are unchanged, and were checked
+  above; only the labels follow the bindings. If it is being taken,
+  its label route is replaced with the new stack.
+
+**A backup that fails** is dropped:
 
 - Its route becomes `unprotected`, reason `constraints_changed`, a new
   value (additive).
-- If it was being taken, the repair leaves `#label_repairs`, and the
-  label route goes back to what SPF last gave it. The change that
-  dropped it is an LSA change, so SPF is already scheduled, and moves
-  the route when it runs.
+- If it was not being taken, nothing else changes: the label route
+  stays on SPF's next hops, which have not failed.
+- If it was being taken, its label route is **withdrawn** from the
+  kernel, and stays withdrawn until SPF gives it next hops again. The
+  route SPF last gave goes out the failed adjacency, or may break N's
+  new constraints, so it is not put back. A packet with that label is
+  dropped meanwhile, as RFC 9350 section 14.1 has it for a prefix N
+  cannot reach. The change that dropped the backup is an LSA change,
+  so SPF is already scheduled.
 - It is not computed again from the current graph: that graph is the
   one that made the interface not computed (a failed adjacency, or the
   LSDB showing the failure first), and the backup was held because of
   it.
 
 Algorithm 0's held backups keep today's rule (open question 7).
-
-A label route has no backup in the kernel before the failure: Linux's
-MPLS routes have no metric, so there is no second route to fall back
-to (`ti-lfa.md`, "The data plane"). With ospfd stopped, N's traffic
-through a dead link is dropped until ospfd runs. This is so for
-algorithm 0's label routes today.
 
 ### 6. What it costs
 
@@ -241,9 +264,20 @@ algorithm 0's repair beside it when it differs:
   of the Adj-SID it pushes gets a color N excludes, at its originator.
   After the next computation, no repair or backup of N pushes that
   Adj-SID, the route is `constraints_changed`, and `#label_repairs`
-  has no entry for it. The same with the winning FAD replaced by one
-  with another metric type. Each is broken once: with the check left
-  out, the Adj-SID is still pushed.
+  has no entry for it. While SPF is still pending, the FIB
+  (`Fib::Memory`) has no label route for that in-label: not the
+  repair, and not SPF's last route out the failed adjacency. When SPF
+  runs, the label route comes back on SPF's new next hops. The same
+  with the winning FAD replaced by one with another metric type. Each
+  is broken once: with the check left out, the Adj-SID is still
+  pushed; with SPF's last route put back, the FIB has the failed
+  adjacency's next hop.
+- **A held backup's labels.** The same held and taken backup. Then a
+  router whose Node-SID it pushes moves its SRGB, and, in a second
+  case, the adjacency of an Adj-SID it pushes comes back with a new
+  label. After the next computation the backup and the FIB's label
+  route carry the new labels, and the backup is still protected. With
+  the re-encoding left out, the old label stays, and the test fails.
 
 ### In namespaces
 
