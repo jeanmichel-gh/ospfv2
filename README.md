@@ -483,7 +483,9 @@ route, so the label is dropped (section 14.1). IP routes stay on algorithm 0, an
 inter-area and external prefixes until the M flag. An index algorithm 0 already uses is
 `prefix_sid_duplicate`. `routes` lists N's prefixes with their index and label; `pruned`
 each link left out and the rule. `show.labels` gives each label's `algorithm`, and
-`show mpls label` an Algo column. TI-LFA protects algorithm 0's labels only.
+`show mpls label` an Algo column. TI-LFA protects N's label routes too, each on N's own
+graph: its routers, links and metric, its Node-SIDs, and only the Adj-SIDs of links N keeps
+(RFC 9855 section 8, RFC 9350 section 14.1; `docs/design/ti-lfa-flex-algo.md`).
 
 After each SPF run, and when an SR LSA or an adjacency changes, ospfd works out its label
 table (RFC 8665, RFC 8660): each route's in-label is its index in our SRGB; toward a
@@ -573,9 +575,13 @@ interface as pending, "no carrier". This is for every interface, with TI-LFA or 
 
 `show.routes` gives a covered route `backup` (`address`, `interface`, `labels`, `case`,
 `protects`, `path`, `p`, `q`, and `exit` for an inter-area or external route), or `{ "ecmp": true }`, or `unprotected` with the reason;
-`show.labels` the same on a Prefix-SID's label route. `show.ti_lfa` gives per area the
-trees, the time, each protected interface's counts, and `kernel`: whether the backups go
-into the kernel. `show.fib` gives each backup route as a row with `backup: true`, its
+`show.labels` the same on a Prefix-SID's label route, a flexible algorithm's too, its
+backup with `algorithm`. A label route of N left with no repair while its route still goes
+out the failure is `withdrawn: true`, with no next hop, until N's tree moves it.
+`show.ti_lfa` gives per area the trees, the time, each protected interface's counts per
+algorithm (`algorithm`, one row each), and `kernel`: whether the backups go
+into the kernel. A held backup of N that no longer fits N (another FAD won, a link it uses
+is pruned, a label it pushes is gone) is unprotected, `constraints_changed`. `show.fib` gives each backup route as a row with `backup: true`, its
 next hop's `labels` a list, top first.
 
 When a TI-LFA interface's neighbor leaves Full while the interface stays up (BFD
@@ -640,7 +646,7 @@ Junos forms print Junos style, IOS forms print IOS style.
 | `show ospf statistics` (packets) | `show ip ospf traffic` |
 | `show ospf timers` | `show ip ospf timers` |
 | `show ospf topology area AREA\|external` (the LSDB as nodes) | `show ip ospf topology area AREA\|external` |
-| `show ospf backup coverage` (TI-LFA per interface) | `show ip ospf fast-reroute prefix-summary` |
+| `show ospf backup coverage` (TI-LFA per interface and algorithm) | `show ip ospf fast-reroute prefix-summary` |
 | `show ospf backup spf` (each route's backup) | `show ip ospf rib` |
 | `show ospf flex-algorithm` (the winning definitions, taking part) | `show ip ospf flex-algo` |
 | `clear ospf neighbor [ROUTER-ID]` | `clear ip ospf process` |
@@ -709,7 +715,7 @@ time, a level, a kind, a message and, for most kinds, structured `data`:
 | `topology` | After each SPF run, once per area and once for the AS; after a change to our own summaries and externals, which run no SPF | `area` or `scope` (`as`), `run` |
 | `lsa` | One of our LSAs is flushed, or an LSA reaches MaxAge | `change`, `lsa_type`, `ls_id`, `advr`, `seq` |
 | `sr_finding` | An SR finding first appears (`core/validation.rb`) | `finding`, `rfc`, `action` (`ignored` or `no_label`), `area`, `router_id`, `lsa` |
-| `ti_lfa` | What a TI-LFA interface protects changes, or TI-LFA turns on or off; or a repair starts or ends | `enabled`, `protecting` (per interface: `area`, `interface`, `neighbor` or `network`, `mode`, `protected`, `ecmp`, `fallback`, `unprotected`, `held`); or `repair` (`interface`, `neighbor`, `reason`, `routes`, or `ended` and `routes`) |
+| `ti_lfa` | What a TI-LFA interface protects changes, or TI-LFA turns on or off; or a repair starts or ends, one event per algorithm | `enabled`, `protecting` (per interface and algorithm: `area`, `interface`, `neighbor` or `network`, `mode`, `protected`, `ecmp`, `fallback`, `unprotected`, `held`, `algorithm`); or `repair` (`interface`, `neighbor`, `reason`, `routes`, or `ended` and `routes`; and `algorithm`) |
 | `flex_algo` | A flexible algorithm's winner, participation or reason changes | `area`, `algorithm`, `participating`, `winner`, `reason` |
 | `router` | The router starts or stops | `state`, `router_id` |
 | `virtual_link` | A virtual link comes up or goes down | `to`, `neighbor_id`, `cost` |

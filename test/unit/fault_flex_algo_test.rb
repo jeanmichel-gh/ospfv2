@@ -66,11 +66,18 @@ class TestFaultFlexAlgo < Test::Unit::TestCase
     end
   end
 
+  # isis's fifteen but its TI-LFA one, with one OSPF adds; then TI-LFA's
+  # seven (docs/design/ti-lfa-flex-algo.md), each with its repair.
   def test_the_catalog_is_isis_but_ti_lfa_and_one_more
-    assert_equal 15, Fault.flex_algo_names.size
+    assert_equal 22, Fault.flex_algo_names.size
     assert_include Fault.flex_algo_names, :fa_transit_network
+    ti = Fault.flex_algo_topologies.select { _1[:name].start_with?('ti_lfa_fa_') }
+    assert_equal 7, ti.size
+    ti.each { assert ti_lfa_ok?(_1[:expect][:ti_lfa]), _1[:name].to_s }
     Fault.flex_algo_topologies.each { assert_match(/\ARFC \d+ section/, _1[:rfc]) }
   end
+
+  def ti_lfa_ok?(t) = t && %i[link node].include?(t[:mode]) && t[:failure] && t[:flex] && t[:zero]
 
   # Section 13's rules apply in order: a link both red and without a
   # delay is pruned by the first, exclude, and says so.

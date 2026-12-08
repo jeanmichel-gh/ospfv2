@@ -278,12 +278,16 @@ module OSPFv2
       def wanted_labels
         return {} unless @instance && @labels_on && @instance.respond_to?(:sr_labels) && (t = @instance.sr_labels)
         ti = @instance.respond_to?(:ti_lfa_backups) ? @instance.ti_lfa_backups : nil
-        t.entries.values.to_h do |e|
+        # A flexible algorithm's label route a dropped repair left is
+        # withdrawn until SPF moves it (docs/design/ti-lfa-flex-algo.md,
+        # rule 5).
+        withdrawn = ti.respond_to?(:withdrawn) ? ti.withdrawn : []
+        t.entries.values.reject { withdrawn.include?(_1.label) }.to_h do |e|
           hops = e.next_hops.map do |h|
             gw = h[:address] && Core::Addr.to_i(h[:address])
             [h[:interface], gw, h[:out_label] == IMPLICIT_NULL ? nil : h[:out_label]]
           end
-          if (live = e.kind == :prefix_sid && e.algorithm.zero? && ti&.surviving&.[](e.fec))
+          if (live = e.kind == :prefix_sid && (e.algorithm.zero? ? ti&.surviving&.[](e.fec) : ti&.label_surviving&.[](e.label)))
             keep = live.map { [_1.interface, _1.gateway] }
             kept = hops.select { |i, g, _| keep.include?([i, g]) }
             hops = kept unless kept.empty?

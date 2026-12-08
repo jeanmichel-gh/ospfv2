@@ -225,11 +225,17 @@ module OSPFv2
           # A repaired label route has the repair's next hop, marked
           # backup; one whose only neighbor failed has no entry, and gets
           # its row from the repair.
-          fecs = t.in_labels.invert
+          fecs = t.in_labels.invert.transform_values { [_1, 0] }
+          (t.flex_sids || {}).each { |(n, dest), s| fecs[s[:in_label]] = [dest, n] if s[:in_label] }
           (repairs.keys - t.entries.keys).each do |label|
-            rows << { label: label, kind: 'prefix_sid', fec: fecs[label], op: 'swap', algorithm: 0 }
+            fec, n = fecs[label]
+            rows << { label: label, kind: 'prefix_sid', fec: fec, op: 'swap', algorithm: n || 0 }
           end
+          # A flexible algorithm's label route withdrawn until SPF moves it
+          # (docs/design/ti-lfa-flex-algo.md, rule 5): not in the kernel.
+          withdrawn = r.ti_lfa_backups&.withdrawn || []
           rows.sort_by { _1[:label] }.map do |row|
+            row = row.merge(next_hops: [], withdrawn: true) if withdrawn.include?(row[:label])
             if (i, g, stack = repairs[row[:label]])
               row = row.merge(op: stack.empty? ? 'php' : 'swap',
                               next_hops: [{ address: Core::Addr.to_s(g), interface: i,
@@ -295,7 +301,7 @@ module OSPFv2
             rows = b.summaries.select { _1.area == aid }.map do |s|
               { interface: s.interface, neighbor: s.neighbor ? Core::Addr.to_s(s.neighbor) : node_name(r, [:network, s.network]),
                 mode: s.mode.to_s, protected: s.protected, ecmp: s.ecmp, fallback: s.fallback,
-                unprotected: s.unprotected.sort.to_h.transform_keys(&:to_s), algorithm: 0, held: s.held }.compact
+                unprotected: s.unprotected.sort.to_h.transform_keys(&:to_s), algorithm: s.algorithm || 0, held: s.held }.compact
             end
             [Core::Addr.to_s(aid), { trees: run.trees, milliseconds: (run.seconds * 1000).round(1), protecting: rows }]
           end
@@ -321,7 +327,8 @@ module OSPFv2
           out[:held] = true if b.held
           # Taken now: its route's next hops failed, and SPF has not moved
           # it yet (docs/design/ti-lfa-repair-on-detection.md).
-          out[:active] = true if r.ti_lfa_backups&.repairs&.value?(b)
+          out[:active] = true if r.ti_lfa_backups&.repairs&.value?(b) || r.ti_lfa_backups&.flex_repairs&.value?(b)
+          out[:algorithm] = b.algorithm if b.algorithm
           { backup: out }
         when Core::TiLfa::Backups::Ecmp then { backup: { ecmp: true } }
         else { unprotected: b.reason.to_s }

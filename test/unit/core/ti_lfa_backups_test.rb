@@ -153,7 +153,7 @@ class TestCoreTiLfaBackups < Test::Unit::TestCase
     assert_equal 16_003, in_c
     assert_equal ['eth1', A['10.0.14.2'], [19_003]], b.label_repairs[in_c], "c's SID in d's SRGB (RFC 9855 7.1 rule 2)"
     ev = events(@a, :ti_lfa).last
-    assert_equal({ interface: 'eth0', neighbor: '2.2.2.2', reason: 'BFD down', routes: 4 }, ev.data[:repair])
+    assert_equal({ interface: 'eth0', neighbor: '2.2.2.2', reason: 'BFD down', routes: 4, algorithm: 0 }, ev.data[:repair])
     assert @lab.run_until(30) { @a.routes[[A['3.3.3.3'], 32]].next_hops.map(&:interface) == ['eth1'] }
     assert_empty @a.ti_lfa_backups.repairs
     assert_match(/repair over, SPF moved 4 routes/, events(@a, :ti_lfa).last.message)
@@ -195,7 +195,7 @@ class TestCoreTiLfaBackups < Test::Unit::TestCase
     assert ev.first.data[:enabled]
     row = ev.first.data[:protecting].first
     assert_equal({ area: '0.0.0.0', interface: 'eth0', neighbor: '2.2.2.2', mode: 'link', protected: 4, ecmp: 1,
-                   fallback: 0, unprotected: {} }, row)
+                   fallback: 0, unprotected: {}, algorithm: 0 }, row)
     @a.compute_labels
     assert_equal 1, events(@a, :ti_lfa).size, 'the same summary is not told again'
     @a.ti_lfa = nil

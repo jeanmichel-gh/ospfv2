@@ -138,7 +138,8 @@ class TestDaemonTiLfa < Test::Unit::TestCase
     sh = CommandLine::Shell.new(CommandLine::LocalClient.new(Daemon::Api.new(@d, path: '/unused')))
     cov = sh.execute('show ospf backup coverage')
     assert_match(/at most 30 labels; backups in the kernel/, cov)
-    assert_match(/^eth1\s+2\.2\.2\.2:10\.0\.0\.2\s+link\s+1\s+1\s+0\s+-$/, cov)
+    assert_match(/^Interface\s+Neighbor\s+Mode\s+Algo\s+Protected/, cov)
+    assert_match(/^eth1\s+2\.2\.2\.2:10\.0\.0\.2\s+link\s+0\s+1\s+1\s+0\s+-$/, cov)
     assert_equal cov, sh.execute('show ip ospf fast-reroute prefix-summary')
     spf = sh.execute('show ospf backup spf')
     assert_match(%r{^2\.2\.2\.2/32\s+10\.0\.13\.2\s+eth2\s+18002\s+neighbor, P 3\.3\.3\.3, Q 3\.3\.3\.3$}, spf)
@@ -311,7 +312,7 @@ class TestDaemonTiLfa < Test::Unit::TestCase
     # 2.2.2.2/32 and 10.0.23.0/30: at metric 11 on eth2, the latter is no
     # longer ECMP.
     assert_match(/repairing 2 routes after BFD down of 2\.2\.2\.2 on eth1/, ev.message)
-    assert_equal({ interface: 'eth1', neighbor: '2.2.2.2', reason: 'BFD down', routes: 2 }, ev.data[:repair])
+    assert_equal({ interface: 'eth1', neighbor: '2.2.2.2', reason: 'BFD down', routes: 2, algorithm: 0 }, ev.data[:repair])
     assert_equal true, @d.views.fib[:routes].find { _1[:prefix] == '2.2.2.2/32' && _1[:metric] == 20 }[:repair]
     row = @d.views.labels.find { _1[:fec] == '2.2.2.2/32' }
     assert_equal [{ address: '10.0.13.2', interface: 'eth2', label: 18_002, backup: true }], row[:next_hops]
@@ -347,7 +348,7 @@ class TestDaemonTiLfa < Test::Unit::TestCase
     assert_equal 'TI-LFA: eth1 2.2.2.2 (node): 1 protected, 1 ecmp, 1 fallback (RFC 9855)', ev.message
     assert backup_route, 'the fallback goes into the kernel as any backup'
     sh = CommandLine::Shell.new(CommandLine::LocalClient.new(Daemon::Api.new(@d, path: '/unused')))
-    assert_match(/^eth1\s+2\.2\.2\.2\s+node\s+1\s+1\s+1\s+-$/, sh.execute('show ospf backup coverage'))
+    assert_match(/^eth1\s+2\.2\.2\.2\s+node\s+0\s+1\s+1\s+1\s+-$/, sh.execute('show ospf backup coverage'))
     assert_match(%r{^2\.2\.2\.2/32\s+10\.0\.13\.2\s+eth2\s+18002\s+neighbor, P 3\.3\.3\.3, Q 3\.3\.3\.3, fallback$},
                  sh.execute('show ospf backup spf'))
   end

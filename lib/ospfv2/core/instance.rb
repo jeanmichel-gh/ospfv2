@@ -106,6 +106,7 @@ module OSPFv2
         @flex_algo = {}    # area id => { algorithm => row } (FlexAlgo), the last selection
         @flex_definitions = {} # area id => { algorithm => winning Fad }, those ospfd takes part in
         @flex_trees = {}   # [area id, algorithm] => Spf::FlexTable
+        @flex_calculations = {} # [area id, algorithm] => the Spf::Algorithm its tree used
         @labels_pending = false
         @loop = loop
         @random = random
@@ -408,20 +409,49 @@ module OSPFv2
 
       # The ti_lfa event when a failure is repaired, once per failure, and
       # when the last repair ends: SPF moved the routes.
+      # One event per algorithm (docs/design/ti-lfa-flex-algo.md): a
+      # flexible algorithm's when it repaired any of its label routes.
       def announce_repairs(was)
         now = @ti_lfa_backups&.repairs || {}
         @ti_lfa_backups_repairs = now
+        flex_now = (@ti_lfa_backups&.flex_repairs || {}).keys.group_by(&:first)
+        flex_was = @ti_lfa_flex_was || {}
+        @ti_lfa_flex_was = flex_now
         @failed_adjacencies.each do |(ifname, addr), f|
-          next if f[:told] || !@ti_lfa&.dig(:interfaces)&.key?(ifname) || !@ti_lfa_backups
-          f[:told] = true
-          n = @ti_lfa_backups.repaired_through(ifname, addr)
-          log(:info, @interfaces[ifname], "TI-LFA: repairing #{n} route#{n == 1 ? '' : 's'} after #{f[:reason]} of " \
-                                          "#{Addr.to_s(f[:router_id])} on #{ifname} (RFC 5286 section 4)",
-              kind: :ti_lfa, repair: { interface: ifname, neighbor: Addr.to_s(f[:router_id]), reason: f[:reason], routes: n })
+          next if !@ti_lfa&.dig(:interfaces)&.key?(ifname) || !@ti_lfa_backups
+
+          unless f[:told]
+            f[:told] = true
+            n = @ti_lfa_backups.repaired_through(ifname, addr)
+            log(:info, @interfaces[ifname], "TI-LFA: repairing #{n} route#{n == 1 ? '' : 's'} after #{f[:reason]} of " \
+                                            "#{Addr.to_s(f[:router_id])} on #{ifname} (RFC 5286 section 4)",
+                kind: :ti_lfa, repair: { interface: ifname, neighbor: Addr.to_s(f[:router_id]), reason: f[:reason], routes: n,
+                                         algorithm: 0 })
+          end
+          # Each algorithm told once per failure, when it first repairs:
+          # that may be a later computation than algorithm 0's.
+          told = (f[:told_algorithms] ||= [])
+          flex_now.each_key.sort.each do |k|
+            next if told.include?(k)
+
+            m = @ti_lfa_backups.repaired_through(ifname, addr, k)
+            next if m.zero?
+
+            told << k
+            log(:info, @interfaces[ifname], "TI-LFA: algorithm #{k}: repairing #{m} label route#{m == 1 ? '' : 's'} after " \
+                                            "#{f[:reason]} of #{Addr.to_s(f[:router_id])} on #{ifname} (RFC 9855 section 8)",
+                kind: :ti_lfa, repair: { interface: ifname, neighbor: Addr.to_s(f[:router_id]), reason: f[:reason], routes: m,
+                                         algorithm: k })
+          end
+        end
+        flex_was.each do |k, list|
+          next if flex_now.key?(k)
+          log(:info, nil, "TI-LFA: algorithm #{k}: repair over, its tree moved #{list.size} label route#{list.size == 1 ? '' : 's'}",
+              kind: :ti_lfa, repair: { ended: true, routes: list.size, algorithm: k })
         end
         return unless now.empty? && !was.empty?
         log(:info, nil, "TI-LFA: repair over, SPF moved #{was.size} route#{was.size == 1 ? '' : 's'}",
-            kind: :ti_lfa, repair: { ended: true, routes: was.size })
+            kind: :ti_lfa, repair: { ended: true, routes: was.size, algorithm: 0 })
       end
 
       def announce_ti_lfa
@@ -435,7 +465,8 @@ module OSPFv2
 
       def ti_lfa_text(s)
         reasons = s[:unprotected].map { |k, v| "#{v} #{k}" }
-        "#{s[:interface]} #{s[:neighbor] || "network #{s[:network]}"}#{s[:mode] == 'node' ? ' (node)' : ''}: " \
+        "#{s[:interface]} #{s[:neighbor] || "network #{s[:network]}"}#{s[:mode] == 'node' ? ' (node)' : ''}" \
+          "#{s[:algorithm].to_i.zero? ? '' : " algorithm #{s[:algorithm]}"}: " \
           "#{s[:protected]} protected, #{s[:ecmp]} ecmp#{s[:fallback].positive? ? ", #{s[:fallback]} fallback" : ''}" \
           "#{reasons.empty? ? '' : ", unprotected #{reasons.join(', ')}"}#{s[:held] ? ', held until SPF' : ''}"
       end
@@ -520,8 +551,7 @@ module OSPFv2
         as = @as_lsdb.live.select { _1.type == 11 && (_1.ls_id >> 24) == RouterInformation::OPAQUE_TYPE && reachable?(_1.advr) }
         @flex_definitions = {}
         now = @areas.to_h do |id, a|
-          ris = a.lsdb.live.select { _1.type == 10 && (_1.ls_id >> 24) == RouterInformation::OPAQUE_TYPE }
-          fa = FlexAlgo.new(area: id, config: cfg, lsas: ris + as, me: @router_id, policy: @receive_policy)
+          fa = flex_selection(id, a, cfg, as)
           rows = fa.rows
           @flex_definitions[id] = fa.definitions
           [id, rows]
@@ -535,6 +565,38 @@ module OSPFv2
         @flex_algo = now
       end
 
+      # Area +id+'s selection, from its RI LSAs and the AS's (+as+).
+      def flex_selection(id, area, cfg, as)
+        ris = area.lsdb.live.select { _1.type == 10 && (_1.ls_id >> 24) == RouterInformation::OPAQUE_TYPE }
+        FlexAlgo.new(area: id, config: cfg, lsas: ris + as, me: @router_id, policy: @receive_policy)
+      end
+
+      # Algorithm +n+'s calculation in area +id+ under +fad+: the routers
+      # whose SR-Algorithm lists it, and the links' attributes.
+      def flex_calculation(id, n, fad)
+        ri = router_information(id)
+        attributes = link_attributes(id).to_h { |rid, r| [Addr.to_i(rid), r[:links]] }
+        participants = ri.each_value.select { _1[:algorithms]&.include?(n) }.map { Addr.to_i(_1[:router_id]) }
+        FlexAlgo.algorithm(n, fad, participants: participants, attributes: attributes)
+      end
+
+      # Algorithm +n+ in area +id+ as the LSDB has it now, apart from what
+      # the last SPF run selected and computed: { winner: its router ID,
+      # fad:, algorithm: (Spf::Algorithm) }, or nil when ospfd would not
+      # take part. TI-LFA checks a held backup against it
+      # (docs/design/ti-lfa-flex-algo.md, rule 5).
+      def flex_now(id, n)
+        a = @areas[id] or return nil
+        cfg = @sr && @opaque ? (@sr[:flex_algo] || {}) : {}
+        as = @as_lsdb.live.select { _1.type == 11 && (_1.ls_id >> 24) == RouterInformation::OPAQUE_TYPE && reachable?(_1.advr) }
+        fa = flex_selection(id, a, cfg, as)
+        row = fa.rows[n]
+        fad = fa.definitions[n]
+        return nil unless row&.[](:participating) && fad
+
+        { winner: row.dig(:winner, :router_id), fad: fad, algorithm: flex_calculation(id, n, fad) }
+      end
+
       # Each algorithm's tree, in each area where ospfd takes part
       # (docs/design/flex-algo.md, "Calculation"; RFC 9350 section 13):
       # { [area id, N] => Spf::FlexTable }. The routers taking part are
@@ -542,19 +604,25 @@ module OSPFv2
       # under the receive policy; the links' attributes, link_attributes'.
       attr_reader :flex_trees
 
+      # { [area id, N] => Spf::Algorithm }, what each tree was computed
+      # with: TI-LFA builds N's graph with the same (ti-lfa-flex-algo.md).
+      attr_reader :flex_calculations
+
+      # { area id => { N => the winning Fad } }, where ospfd takes part.
+      attr_reader :flex_definitions
+
       def compute_flex_trees
         @flex_trees = {}
+        @flex_calculations = {}
         return unless @running
         spf = nil
         @flex_definitions.each do |id, defs|
           next if defs.empty?
           spf ||= spf_areas.to_h { [_1.id, _1] }
           area = spf[id] or next
-          ri = router_information(id)
-          attributes = link_attributes(id).to_h { |rid, r| [Addr.to_i(rid), r[:links]] }
           defs.sort.each do |n, fad|
-            participants = ri.each_value.select { _1[:algorithms]&.include?(n) }.map { Addr.to_i(_1[:router_id]) }
-            algorithm = FlexAlgo.algorithm(n, fad, participants: participants, attributes: attributes)
+            algorithm = flex_calculation(id, n, fad)
+            @flex_calculations[[id, n]] = algorithm
             @flex_trees[[id, n]] = Spf.flex(router_id: @router_id, area: area, algorithm: algorithm, max_paths: @max_paths)
           end
         end

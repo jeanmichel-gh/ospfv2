@@ -54,9 +54,22 @@ module OSPFv2
 
       attr_reader :entries, :out_labels, :sids, :nodes, :findings, :problems, :in_labels
 
-      # Each flexible algorithm's Prefix-SIDs: { [N, "p/len"] => { index:, label: } },
-      # label nil when no label route was made.
+      # Each flexible algorithm's Prefix-SIDs: { [N, "p/len"] => { index:,
+      # label:, in_label:, flags:, advr: } }. +label+ is nil when no label
+      # route was made; +in_label+ is ours all the same, as #in_labels is
+      # for algorithm 0: TI-LFA's repair gives it a route.
       attr_reader :flex_sids
+
+      # A router's Node-SID index for +algorithm+ in area +aid+ (an id):
+      # its Prefix-SID for that algorithm on a prefix with the N flag
+      # (RFC 9350 section 14.1). Algorithm 0's is Node#index. nil when it
+      # sends none, or SPF does not reach it.
+      def node_index(router, aid, algorithm = 0)
+        rid = router.is_a?(Integer) ? Addr.to_s(router) : router
+        return @nodes[[aid, rid]]&.index if algorithm.zero?
+
+        @flex_node_sids[[aid, rid, algorithm]]
+      end
 
       # RFC 8660 section 2.4: index I across the ranges [[first, size]],
       # "label = I - temp + Ll(j)"; nil past the end.
@@ -88,6 +101,7 @@ module OSPFv2
         @xp = {}
         @ri = {}
         @flex_sids = {}
+        @flex_node_sids = {} # [area id, router id string, N] => index
       end
 
       def build
@@ -148,7 +162,7 @@ module OSPFv2
             end
             taken[index] = n
             label = SrLabels.label_at(own, index)
-            @flex_sids[[n, r.dest_s]] = { index: index, label: nil }
+            @flex_sids[[n, r.dest_s]] = { index: index, label: nil, in_label: label, flags: sid[:flags], advr: sid[:advr] }
             next problem("algorithm #{n}: #{r.dest_s}: index #{index} is past our SRGB") unless label
             e = prefix_entry(r, sid, label, algorithm: n)
             @flex_sids[[n, r.dest_s]][:label] = label if e
@@ -175,14 +189,20 @@ module OSPFv2
           index, prefix = node_sid(aid, rid)
           @nodes[[aid, rid]] = Node.new(area: Addr.to_s(aid), router_id: rid, srgb: r[:srgb], srlb: r[:srlb],
                                         algorithms: r[:algorithms], index: index, prefix: prefix, self: me)
+          r[:algorithms].each do |n|
+            next if n.zero?
+
+            i, = node_sid(aid, rid, n)
+            @flex_node_sids[[aid, rid, n]] = i if i
+          end
         end
       end
 
-      # A router's Node-SID: an algorithm 0 index on a prefix with N set.
-      def node_sid(aid, rid)
+      # A router's Node-SID: an index for +algorithm+ on a prefix with N set.
+      def node_sid(aid, rid, algorithm = 0)
         (@xp.dig(aid, rid, :prefixes) || {}).each do |prefix, p|
           next unless p[:flags].anybits?(ExtendedPrefix::N_FLAG)
-          s = p[:sids].find { _1[:algorithm].zero? && !_1[:flags].anybits?(ExtendedPrefix::PrefixSid::V) }
+          s = p[:sids].find { _1[:algorithm] == algorithm && !_1[:flags].anybits?(ExtendedPrefix::PrefixSid::V) }
           return [s[:sid], prefix] if s
         end
         nil

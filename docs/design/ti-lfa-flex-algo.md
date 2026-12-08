@@ -3,7 +3,8 @@
 Status: approved by the owner, 2026-12-08, with the recommended answer
 to each open question. Step 8 of
 `docs/design/ti-lfa.md`, and step 10 of `docs/design/flex-algo.md`. The
-owner said "Start TI-LFA step 8" on 2026-12-08.
+owner said "Start TI-LFA step 8" on 2026-12-08. 8a is built (#125);
+"As built", below, says where it differs from this text.
 
 ## What step 8 is
 
@@ -344,6 +345,28 @@ FRR's work in three places. For step 8:
   while SPF is pending.
 - **8c. FRR.** Skipped, above. Nothing to build until an FRR release
   has flex-algo in ospfd.
+
+## As built, 8a (#125)
+
+- **Flex-algo's trees wait for SPF first (#124).** Before it, N's tree
+  ran on every labels run, so a failure moved N's routes at once
+  (0.25 s, measured 2026-12-08) and no repair of N was ever taken. Now
+  N's trees and selection run with SPF, under RFC 8405's back-off.
+- **Repairs on detection are in 8a, not 8b** (open question 4). The
+  core takes N's repair on BFD Down and carrier loss, which its tests
+  run, and on the dead interval, which goes the same way as BFD Down.
+  The FIB installs it, as for algorithm 0. 8b keeps the
+  namespace catalog, the core runner's option to hold SPF and the
+  packets at the PLR.
+- **Withdrawal is for a dropped repair only.** A label route of N is
+  withdrawn when rule 5 drops the repair it was taking
+  (`constraints_changed`). A route of N that never had a backup keeps
+  SPF's last route until SPF moves it, as algorithm 0's does.
+- **One event per algorithm, each told once per failure,** when it
+  first repairs a label route, which may be a computation after
+  algorithm 0's.
+- **Rule 5 reads N as it is now,** from the LSDB, apart from the last
+  SPF run's snapshot, once per computation.
 
 ## Open questions for the owner
 
