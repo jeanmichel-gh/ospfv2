@@ -1215,7 +1215,12 @@ Later, each after the lab, each its own pull request:
    convergence delay), if a lab shows a micro-loop, as isis #177's did.
    The batched label swap and nexthop objects belong here, as isis
    #177 recommends. Its design: `docs/design/ti-lfa-hold.md`, a draft
-   for the owner's approval.
+   for the owner's approval, revised after the owner's review of
+   2026-12-08. Its part B is faster daemon-driven MPLS failover, a
+   batched label swap. **Open:** a backup for a label route that the
+   kernel holds and takes alone, as it does an IP route's. Linux 7.0
+   has nowhere to put one: no metric, no nexthop objects for label
+   routes, and two next hops load share (measured, ti-lfa-hold.md).
 
 `CLAUDE.md`'s "Where the work is going" gains a TI-LFA table in this
 pull request, and its status moves with each step.

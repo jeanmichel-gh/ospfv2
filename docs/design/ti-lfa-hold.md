@@ -1,6 +1,7 @@
 # TI-LFA step 9: holding the repair, and label routes in the kernel
 
-Status: a draft for the owner's approval. No code until it is
+Status: a draft for the owner's approval, revised after the owner's
+review of 2026-12-08 (the last section). No code until it is
 approved. The owner said "both" on 2026-12-08: holding the alternate,
 and a label route's backup in the kernel. Step 9 of
 `docs/design/ti-lfa.md`.
@@ -13,10 +14,11 @@ Two parts, each its own pull requests:
   failed link, ospfd installs them at once. A neighbor that has not
   converged yet may still send the traffic back: a micro-loop. RFC 5286
   section 4.1 and RFC 8333 hold the repair a while longer instead.
-- **B. Label routes in the kernel.** An IP route's backup sits in the
-  kernel, and the kernel takes it alone when carrier goes. A label
-  route has none: ospfd swaps it. This part says what the kernel allows,
-  measured, and how the swap gets faster.
+- **B. Faster daemon-driven MPLS failover.** An IP route's backup sits
+  in the kernel, and the kernel takes it alone when carrier goes. A
+  label route has none: ospfd swaps it. This part says what the kernel
+  allows, measured, and makes ospfd's swap faster. A backup the kernel
+  holds for a label route stays open.
 
 ## What the RFCs say
 
@@ -112,69 +114,113 @@ What follows from it:
 
 ### When
 
-After the SPF run that follows a local failure, if that failure is the
-only change. ospfd decides it as RFC 8333 section 5.3 asks, from the
-LSAs that changed between the failure and the SPF run, whatever their
-order:
+After an SPF run whose only change, against the database the previous
+SPF run used, is one local failure. ospfd decides it as RFC 8333
+section 5.3 asks: by correlating what changed, "independent of the
+order of reception".
 
-- our router-LSA, with the failed link gone or its network gone;
-- the neighbor's router-LSA, with its link to us gone;
-- on a broadcast network, its network-LSA, without us or without the
-  neighbor;
-- the extended link LSAs and ASLAs of that link, gone.
+- **Against the previous SPF's database.** Each SPF run keeps, per
+  area, the live LSAs it ran on, by reference (LSAs are immutable
+  bytes). The next run compares the database it runs on against that
+  one. Nothing is collected from the moment of detection: the far
+  end's LSA can come before our detection, and it counts the same.
+- **Routing content, not instances.** An LSA whose new instance has the
+  same routing content is no change: a refresh, a new sequence number
+  or checksum, its age. The content compared:
+  - a router-LSA: its options bits that SPF reads (V, E, B, Nt) and its
+    links, each by type, ID, data and metric (and TOS metrics);
+  - a network-LSA: its mask and its attached routers;
+  - summary and external LSAs: their prefix, metric, forwarding address
+    and type;
+  - an extended link LSA or ASLA: per link, its Adj-SIDs and attributes;
+    an extended prefix LSA: its Prefix-SIDs; an RI LSA: SR-Algorithm,
+    SRGB, SRLB and FADs.
+- **The single failure.** The changes must be exactly these, per link
+  within each LSA, nothing more:
+  - in our router-LSA, the failed link removed (or its network, on a
+    broadcast link), and nothing else;
+  - in the neighbor's router-LSA, its link to us removed (absent from
+    the database yet is fine: it may not have arrived), and nothing else;
+  - on a broadcast network we left, its network-LSA without us, or the
+    neighbor without it;
+  - the extended link LSAs and ASLAs of the removed links, gone.
 
-Anything else in the window is "an unrelated topological change" (RFC
-5286 4.1 c). Then there is no hold: the routes go to the kernel at
-once, as today. The failure is one adjacency: the link, or with node
-protection the neighbor and its links to us. Two failures in the
-window are not "a single local link failure", so no hold.
+  With node protection, the neighbor and all its links to us. A
+  router-LSA that removes the failed link and also changes another
+  link's metric is two changes: no hold.
+
+Anything else is "an unrelated topological change" (RFC 5286 4.1 c).
+Then there is no hold: the routes go to the kernel at once, as today.
 
 ### Which routes
 
+This is ospfd's policy, per route, from RFC 5286 section 4.1, which
+decides per next hop. RFC 8333 section 5.4 delays the whole update,
+"the RIB and the FIB", for a single local link-down; ospfd does not
+(question 4).
+
 Each route that SPF moves and that is on a repair now: an IP route
 whose repair the kernel or ospfd took, and a label route of any
-algorithm whose repair ospfd took. For each, the new primary is
-checked before the hold:
+algorithm whose repair ospfd took. For each:
 
 - **The new primary was loop-free before the failure:** install it now
-  (RFC 5286 4.1 a). Loop-free is RFC 5286's Inequality 1 (section 1, used in 3.1)
-  on the graph before the failure: Distance_opt(N, D) <
+  (RFC 5286 4.1 a). Loop-free is RFC 5286's Inequality 1 (section 1,
+  used in 3.1) on the previous SPF's database: Distance_opt(N, D) <
   Distance_opt(N, S) + Distance_opt(S, D), for each new first hop N.
-- **Otherwise:** keep the repair until the hold ends.
+- **Otherwise:** the new primary is staged, and the repair is kept.
 
-Routes with no repair taken go to the kernel at once. RFC 8333 delays
-the whole update. RFC 5286 decides per next hop, and RFC 8333 itself
-says the delay is for traffic "protected by FRR". So only protected
-routes wait.
+Routes with no repair taken go to the kernel at once.
 
-### Until when
+### How the hold ends
 
-The hold ends, and every held route takes its new primary, on the
-first of:
+The hold has a staged primary per held route, from the SPF run that
+started it. Ending it never installs a staged primary that something
+since may have made wrong.
 
-1. the delay, the configured hold-down (RFC 5286 4.1 b; RFC 8333's
-   ULOOP_DELAY_DOWN_TIMER);
-2. an LSA change that is not this failure (RFC 5286 4.1 c; RFC 8333
-   5.4: "the RIB/FIB SHOULD be updated as part of the new
-   convergence");
-3. another local failure;
-4. the repair itself failing: its interface or first hop goes, or rule
-   5 drops a flexible algorithm's repair (`ti-lfa-flex-algo.md`);
-5. a commit that changes TI-LFA, the delay, or SR.
+- **The delay runs out** (RFC 5286 4.1 b): nothing has changed since
+  the SPF run, or the hold would have ended another way. Every staged
+  primary is installed, in one pass.
+- **Anything else changes:** an LSA change that is not this failure, a
+  second local failure, a commit that changes TI-LFA, the delay or SR.
+  The hold stops waiting for its delay, and the staged primaries are
+  dropped, not installed. The change triggers SPF, as today (RFC
+  8405). Release follows that SPF run's result for the new topology,
+  as RFC 8333 section 5.4 says: "the RIB/FIB SHOULD be updated as part
+  of the new convergence event". Until it runs, each held route is
+  checked, as held backups are (`ti-lfa-held-backups.md`):
+  - its repair is still valid (its interface up, its first hop not
+    failed; for a flexible algorithm, rule 5 of `ti-lfa-flex-algo.md`
+    passes): it stays on the repair;
+  - its repair is not valid, and the route has a primary from the last
+    SPF run whose next hops are all alive: that primary;
+  - neither: the route is withdrawn from the kernel. For a flexible
+    algorithm's label route this is rule 5's withdrawal, unchanged.
 
-The adjacency coming back during the hold is case 2: its LSAs change.
+  When that SPF runs, its routes go to the kernel as today. Whether
+  they are held again is decided afresh: a second failure is not a
+  single local failure, so no hold.
+- **The repair alone fails** (its interface or first hop goes, or rule
+  5 drops it), with no other change yet: the same three checks, for
+  that route. The failure will change LSAs and trigger SPF; the other
+  held routes follow the rule above when it does.
+
+The case the review named: a second failure takes down the first hop
+of a staged primary. The staged primary is dropped; the route stays on
+its repair if the repair survives, else on a live primary, else is
+withdrawn, until the SPF run for the new topology.
+
+The adjacency coming back is an LSA change: the hold ends that way.
 Link-up is never held (RFC 8333 section 8).
 
 ### What is held, and where
 
 The routing table takes SPF's new routes at once. Summaries, NSSA
 translation and BGP-LS read it, and other routers' convergence must not
-wait on ours. Only the FIB keeps the repair. `Backups` already keeps a
-taken repair for a route until SPF moves it (`#repairs`,
-`#label_repairs`, `#flex_repairs`). The hold keeps it after SPF too, for
-the held routes, and the FIB manager installs the repair in place of
-the new primary until the hold ends. Then one pass installs the new
-primaries.
+wait on ours (question 6). Only the FIB keeps the repair. `Backups`
+already keeps a taken repair for a route until SPF moves it
+(`#repairs`, `#label_repairs`, `#flex_repairs`). The hold keeps it
+after SPF too, for the held routes, and the FIB manager installs the
+repair in place of the staged primary until the hold ends.
 
 ### Configuration
 
@@ -210,16 +256,20 @@ Off when absent. The range is 100 to 60000 ms (question 3).
   left. Both the Junos and IOS forms.
 - `show.timers` lists the hold's timer.
 
-## Part B: label routes in the kernel
+## Part B: faster daemon-driven MPLS failover
+
+The deliverable is faster label route failover driven by ospfd. A
+backup that the kernel holds and takes alone, as it does for IP, stays
+open: the measurements show Linux 7.0 has nowhere to put one, and the
+owner's original request for it is recorded as open in `ti-lfa.md` and
+`CLAUDE.md`.
 
 The measurements leave four options.
 
-1. **A batched swap (recommended).** At detection the FIB manager sends
-   every label route of the failure in one netlink batch, with one ack
-   asked, then reads the errors. The same at the end of a hold. 1000
-   label routes went in 0.6 to 2.0 ms against 7 to 13 ms. A failed
-   message in a batch comes back as an error with its sequence number;
-   the manager retries that one alone and logs it.
+1. **A batched swap (the deliverable).** At detection, and at a hold's
+   end, the FIB manager sends every label route of the change as one
+   batch. 1000 label routes went in 0.6 to 2.0 ms against 7 to 13 ms.
+   How a batch that is not wholly applied is recovered is below.
 2. **Nexthop objects for IP routes.** The kernel already takes IP
    backups on carrier alone. Nexthop objects would make ospfd's own
    moves faster: BFD Down, the dead interval, the end of a hold. One
@@ -234,7 +284,41 @@ The measurements leave four options.
 
 So a label route still needs ospfd at a failure: with ospfd stopped,
 labelled traffic waits, as `kernel_ti_lfa_test.rb`'s GAPS says. Step 9
-does not close that gap. It records it with the reason measured.
+does not close that gap.
+
+### A batch, and what it leaves uncertain
+
+netlink(7): "Netlink is not a reliable protocol." An acknowledgement
+is asked with NLM_F_ACK; "the kernel tries to send an NLMSG_ERROR
+message for every failed packet"; and if the socket buffer is full
+"the message will be dropped and the kernel and the user-space process
+will no longer have the same view of kernel state. It is up to the
+application to detect when this happens (via the ENOBUFS error
+returned by recvmsg(2)) and resynchronize."
+
+So:
+
+- **Every message asks for an ack** (NLM_F_ACK on each, not only the
+  last as the probe did). Each message's outcome is then its own reply:
+  an ack (error 0) or an error. A batch is closed when every sequence
+  number of it has a reply.
+- **The installed state advances per reply.** The FIB manager moves an
+  entry to installed only on its own ack, as it does today per request
+  (`Manager#apply_label`). An error marks it failed and retried, as
+  today.
+- **Uncertain entries.** An entry is uncertain when its outcome is not
+  known: its datagram's send failed (earlier datagrams may have been
+  applied), the receive returned ENOBUFS, or no reply came within a
+  bound (one second). The manager then stops trusting its memory of
+  every entry of the batch: it reads the label table back
+  (`dump_labels`), sets its installed state from what the kernel holds,
+  and runs `sync` against the routes it wants now, not the ones of the
+  batch. That is the same resynchronisation `reconcile` does every 60
+  s, done at once.
+- **The batch's size.** Replies to a batch of N messages are N acks.
+  The receive buffer is sized for them, or the batch is split into
+  chunks that each wait for their replies, so a full buffer is the
+  exception, not the rule. The bound is measured in 9c.
 
 ## Tests
 
@@ -244,24 +328,51 @@ does not close that gap. It records it with the reason measured.
     to D at 10. S protects its link to E. S's new primary for D is N2,
     which was not loop-free before; N1 is the LFA.
   - The hold starts after SPF, holds D's IP and label routes on the
-    repair, and ends at the delay. Each end case once: another LSA, a
-    second failure, the repair's own interface, a commit.
+    repair, and ends at the delay.
+  - **The correlation**, against the previous SPF's database: the far
+    end's router-LSA before our detection, and after it; a refresh of
+    an unrelated LSA in the window (still a hold); a router-LSA that
+    removes the failed link and changes another link's metric (no
+    hold).
+  - **The ends.** Another LSA change, a commit, the repair's own
+    interface: none installs a staged primary. A second failure that
+    takes out the staged primary's first hop: the route stays on its
+    repair, or is withdrawn when the repair died too, until the next
+    SPF run, whose routes then go in. A flexible algorithm's held label
+    route whose repair rule 5 drops is withdrawn, as rule 5 says.
   - A route whose new primary was loop-free before is not held: a
     variant where N2's metric to D makes it loop-free.
   - Two failures in one SPF window: no hold.
-  - A flexible algorithm's label route is held as algorithm 0's.
   - Each rule broken once must fail its test: the loop-free check left
-    out; the unrelated change ignored; the FIB installing the new
-    primary during the hold.
-- **The FIB.** The batch on `Fib::Memory`, and its encoding against
-  iproute2's, as `netlink_test.rb` does. In namespaces: 1000 label
-  routes swapped in one batch, read back.
-- **The micro-loop in namespaces, first.** Figure 5 on real routers,
-  ospfd everywhere (`TiLfaLab`), a flow of echoes from a host behind
-  N2's far side to D, every 10 ms, counted at D (`Icmp: InEchos`), S's
-  link to E losing carrier. Run before part A is built, so the loss is
-  recorded (question 1). Then with the hold: no more loss than the
-  repair alone, while S's SPF has run and the hold runs.
+    out; the unrelated change ignored; a staged primary installed on a
+    second failure; refreshes counted as changes.
+- **The batch.** On a fake netlink socket, then in namespaces:
+  - 1000 label routes swapped in one batch, read back;
+  - a failed replacement between successful ones (a next hop on an
+    interface that does not exist): the others installed, that one
+    failed and retried, the installed state matching the kernel;
+  - a missing completion reply (the fake socket withholds the last
+    ack): the manager reads the label table back and syncs, and its
+    installed state matches the kernel's;
+  - a failed send after an earlier datagram went: the same.
+- **The micro-loop in namespaces, 9a.** Figure 5 on real routers
+  (`TiLfaLab`), a flow from a host behind N2 to D, every 10 ms. Proof
+  of a loop, not only loss:
+  - S's state shows the repair taken, then S's SPF run;
+  - N2's state, read after S's SPF run, still has D through S;
+  - an identified probe (its UDP source port, as the catalog's packets
+    are named) captured on S-N2 in both directions, with its TTL lower
+    the second time;
+  - loss counted at D (`Icmp: InEchos`).
+
+  Two runs: natural convergence, recorded; and a **controlled N2
+  delay**, N2's RFC 8405 initial delay held at 2 s (the core runner's
+  `spf` option; FRR's `timers throttle spf` when N2 is FRR), which
+  makes the loop repeatable. The controlled run is the regression case
+  (question 7).
+- **With the hold, 9b.** The same two runs: no probe crosses S-N2 in
+  both directions, and no more loss than the repair alone, while S's
+  SPF has run and the hold runs.
 - **The packets.** During the hold a labelled echo for D, sent into S,
   leaves by N1 with the repair's stack, and reaches D.
 
@@ -283,26 +394,29 @@ Routescope's `protocol-conventions.md`, amendment 1, in its order:
 
 ## Pull requests
 
-- **9a. The micro-loop, measured.** Figure 5 in the catalog, the
-  namespace test with the loss recorded, ospfd alone and with FRR as
-  N2. No change to ospfd.
-- **9b. The hold.** Part A: the correlation, the per-route check, the
-  ends, the statement, `show.ti_lfa`, the event, ospf-cli, the README.
-  The unit tests, and the namespace test held to "no more loss than the
-  repair".
-- **9c. The batched swap.** Part B, option 1: the FIB manager and
-  `Fib::Netlink`, at detection and at a hold's end, with the namespace
-  test of 1000 routes.
+- **9a. The micro-loop, observed.** Figure 5 in the catalog; the
+  namespace test, natural and with the controlled N2 delay, ospfd alone
+  and with FRR as N2, proving the loop as above. In CI's namespace gate
+  (`interop-ti-lfa`). No change to ospfd.
+- **9b. The hold.** Part A: the snapshot and the correlation, the
+  per-route check, the ends, the statement, `show.ti_lfa`, the event,
+  ospf-cli, the README. The unit tests; the namespace test, now held to
+  "no loop".
+- **9c. Faster MPLS failover.** Part B: the batch in `Fib::Netlink`,
+  its recovery in the FIB manager, at detection and at a hold's end;
+  its tests.
 
 ## Open questions for the owner
 
 Each has a recommended answer.
 
-1. **Measure first?** `ti-lfa.md` made step 9 depend on a lab showing a
-   micro-loop. *Recommended: 9a measures it on Figure 5, ospfd and FRR
-   as N2, before 9b.* If ospfd shows none, the hold is still built:
-   FRR or a slower router as N2 can make one, and RFC 5286 4.1 asks for
-   it. 9a's numbers then set the default delay of question 3.
+1. **What 9a must show before 9b.** `ti-lfa.md` made step 9 depend on a
+   lab showing a micro-loop; the first draft let 9b go ahead without
+   one. *Recommended: 9b starts only once 9a has observed a loop, as
+   defined above, in the controlled-delay run.* The natural runs are
+   recorded, not required: ospfd's back-off may well converge N2 in
+   time. If even the controlled run shows no loop, step 9 stops there
+   and 9a reports why. 9a's numbers then guide the delay of question 3.
 2. **Only the local case of Junos's statement?** *Recommended: yes.*
    Junos's mechanism covers remote events and link up with SID paths
    at every router. That is a larger step: a post-convergence path per
@@ -310,21 +424,78 @@ Each has a recommended answer.
    statement is accepted, and `show` says local link down only.
 3. **The delay's range and default.** *Recommended: 100 to 60000 ms,
    no default: off unless set.* RFC 8333 section 8 sets it from the
-   slowest router's convergence. isis #177's micro-loop lasted up to
-   7.9 s; Junos's example uses 60000.
-4. **Per route, not the whole FIB.** *Recommended: per route,* as RFC
-   5286 4.1 decides per next hop: routes with no repair and routes whose
-   new primary was loop-free go at once. RFC 8333 delays the whole FIB
-   update but scopes the delay to protected traffic.
+   slowest router's convergence; 9a's measurements guide the value to
+   configure. isis #177's micro-loop lasted up to 7.9 s; Junos's
+   example uses 60000.
+4. **Per route, not the whole FIB.** *Recommended: per route,* ospfd's
+   policy from RFC 5286 4.1, which decides per next hop: routes with no
+   repair and routes whose new primary was loop-free go at once. RFC
+   8333 section 5.4 delays both the RIB and the FIB; ospfd departs from
+   it there, and says so in its docs.
 5. **Nexthop objects in step 9?** *Recommended: no.* The kernel
    already takes IP backups alone on carrier. Nexthop objects speed up
    ospfd's own IP moves, at the cost of a new way to install, dump and
    reconcile every route. Their own spec, if a lab shows the time.
-6. **The routing table at once, the FIB held.** *Recommended: yes.*
-   An ABR's summaries and BGP-LS read the routing table, and other
-   routers should not wait on our hold. `show.routes` gives SPF's
-   routes; `show.ti_lfa` and `show.labels` say which are held on a
-   repair.
-7. **The lab.** Add a case to `ospf-tilfa`'s gate? *Recommended: not in
-   step 9.* Its ring has no Figure 5 neighbor: its new primaries were
-   loop-free, so nothing would be held. The namespace test carries it.
+6. **The routing table at once, the FIB held.** *Recommended: yes,*
+   another departure from RFC 8333 section 5.4. An ABR's summaries and
+   BGP-LS read the routing table, and other routers should not wait on
+   our hold. `show.routes` gives SPF's routes; `show.ti_lfa` and
+   `show.labels` say which are held on a repair.
+7. **Where the regression runs.** *Recommended: the namespace gate,*
+   CI's `interop-ti-lfa`, in step 9, with the controlled N2 delay, so
+   it repeats. Not `ospf-tilfa`'s container gate: its ring has no
+   Figure 5 neighbor, so nothing would be held.
+8. **Part B's deliverable.** *Recommended: faster daemon-driven MPLS
+   failover,* the batch and its recovery. A kernel-resident backup for
+   label routes stays open, with the measurements that show why.
+
+## From the review of 2026-12-08
+
+The owner's review of the draft at 6023f5e asked for changes. Each
+finding was read against the RFC text, netlink(7) and the code before
+this revision.
+
+1. **P1, ending the hold could install a stale primary.** Agreed. The
+   draft installed every staged primary on any end, including a second
+   failure that kills a staged primary's first hop. RFC 8333 section
+   5.4 says the RIB and FIB "SHOULD be updated as part of the new
+   convergence event", that is, from the next SPF run, not the last.
+   "How the hold ends" now drops staged primaries on any end but the
+   delay, keeps a valid repair until the next SPF run, falls back to a
+   live primary, else withdraws, and keeps rule 5's withdrawal.
+2. **P1, a partial netlink batch.** Agreed. netlink(7) says netlink is
+   not reliable and that a full receive buffer drops replies (ENOBUFS),
+   after which the application must resynchronise. The draft's probe
+   asked one ack for the whole batch, which says nothing of the
+   messages before it. Now: an ack per message, installed state per
+   reply, and a read-back of the label table on any uncertainty. Tests
+   for a failed replacement among successes, a missing reply and a
+   failed send are added.
+3. **P2, correlation across the whole SPF window.** Agreed. The draft
+   collected changes from detection, so the far end's LSA arriving
+   first, or a refresh, would have been misread. RFC 8333 section 5.3
+   asks for a decision "independent of the order of reception". Now:
+   against the database the previous SPF used, by routing content, per
+   link. ospfd keeps no such snapshot today; 9b adds it.
+4. **P2, 9a must prove a loop.** Agreed. Loss at D also happens while
+   a repair is installed. 9a now records the repair taken, S's SPF run,
+   N2 still through S, and one probe crossing S-N2 both ways; and adds
+   the controlled N2 delay for a repeatable case. The acceptance rule
+   is question 1.
+
+The owner's decisions on the questions, as the review recommends: the
+hold local, per route, off unless configured, the RIB at once (now
+described as ospfd's policy from RFC 5286, departing from RFC 8333
+section 5.4); the delay guided by 9a; nexthop objects out of step 9;
+the Figure 5 regression in the namespace gate; and Part B's deliverable
+faster daemon-driven MPLS failover, with the kernel-resident backup
+left open. Questions 4, 6, 7 and 8 are reworded to match.
+
+Where this revision does not simply follow the review: none of the
+four findings is disputed. Two notes. The review's "retry by sequence
+number" covered only error replies; with an ack on every message, a
+missing reply is the only uncertainty left, and it is handled by
+reading the kernel back, not by guessing. And a bug found while
+checking finding 2, not fixed here: `Fib::Netlink#collect` waits on
+`recv` with no timeout, so a reply that never comes would block the
+event loop today, batch or not. 9c bounds it.
