@@ -216,6 +216,8 @@ holds it to its bound, 200.
   when every neighbor on it fails. Test:
   `test_bfd_down_of_the_dr_takes_the_repair`.
 - Question 4's answer is RFC 9855 section 7.1's, above, not the draft's.
+- An interface whose own link a neighbor's LSA already removed, before
+  our BFD fires, is not computed either: `docs/design/ti-lfa-lsdb-first.md`.
 
 ## Not changed
 
