@@ -134,6 +134,13 @@ module OSPFv2
           ifaces.group_by { |i, _| i.area.id }.sort.each do |aid, list|
             started = @i.loop.clock.now
             graph = Graph.from_instance(@i, aid)
+            # docs/design/ti-lfa-lsdb-first.md: our link is not in the
+            # graph when the far end no longer lists it (RFC 2328 section
+            # 16.1 (2)(b)), so the LSDB already shows the failure, before
+            # any detection of ours. Nothing on it to protect against, and
+            # the routes the last SPF sends out it keep their backups.
+            gone, list = list.partition { |i, _| (t = target_of(i)) && graph.keys(@me, t).empty? }
+            @kept += gone.map { _1[0].name }
             ti = @ti = TiLfa.new(graph, root: @me, max_depth: @maximum_labels)
             list.sort_by { |i, _| i.name }.each { |i, mode| protect(graph, ti, aid, i, mode) }
             @areas[aid] = Run.new(graph.trees, @i.loop.clock.now - started)
@@ -257,14 +264,7 @@ module OSPFv2
         # network; with node protection, each neighbor. A point-to-point
         # interface with no full neighbor has nothing to protect.
         def protect(graph, ti, aid, iface, mode)
-          if iface.p2p?
-            nbr = iface.full_neighbors.first or return
-            target = [:router, nbr.router_id]
-          else
-            return if iface.dr.zero? || iface.full_neighbors.empty?
-
-            target = [:network, iface.dr]
-          end
+          target = target_of(iface) or return
           # Our link's key is our address on it, the router-LSA link data.
           key = graph.keys(@me, target).include?(iface.address) ? iface.address : :all
           link = ti.link(target, key)
@@ -278,6 +278,18 @@ module OSPFv2
               record(summary, route, backup_of(graph, aid, route, on, found_link, link))
             end
             @summaries << summary
+          end
+        end
+
+        # What losing +iface+ loses, as a graph node: the Full neighbor on a
+        # point-to-point interface, the DR's network on a broadcast one. Nil
+        # when there is none.
+        def target_of(iface)
+          if iface.p2p?
+            nbr = iface.full_neighbors.first or return nil
+            [:router, nbr.router_id]
+          elsif !iface.dr.zero? && !iface.full_neighbors.empty?
+            [:network, iface.dr]
           end
         end
 

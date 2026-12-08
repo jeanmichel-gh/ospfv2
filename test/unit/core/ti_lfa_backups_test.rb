@@ -397,6 +397,47 @@ class TestCoreTiLfaBackups < Test::Unit::TestCase
     assert_empty @a.ti_lfa_backups.summaries.select(&:held)
   end
 
+  # The same cut, but b and c see it first (docs/design/ti-lfa-lsdb-first.md).
+  # b, the DR, floods a network-LSA without a, and it reaches a through d
+  # before a's own BFD fires. SPF is in its long wait, so a's routes still
+  # go out eth0. A computation now finds no edge from a to the network
+  # (RFC 2328 section 16.1's two-way check), so nothing on eth0 to
+  # protect. It must keep the last backups, so BFD Down has repairs to
+  # take. The ti_lfa lab's BFD case, CI run 48084214911.
+  def test_the_drs_lsa_before_our_bfd_down_keeps_the_repairs
+    before = lan_with_c_to_d(20)
+    protected = before.routes.select { |_, x| x.is_a?(TiLfa::Backups::Backup) }.keys.sort
+    spf = @a.spf
+    assert @lab.run_until(8) { spf.state == :long_wait && !spf.pending? }, spf.state.inspect
+    @lan.drop_if { true }
+    [@b, @c].each { |r| r.interfaces['eth0'].neighbors.each_value.find { _1.router_id == A['1.1.1.1'] }.kill(Bfd::EVENT) }
+    without_a = lambda do
+      l = @a.areas[0].lsdb.live.find { _1.type == 2 && _1.advr == A['2.2.2.2'] }
+      l && !l.network_body.last.include?(A['1.1.1.1'])
+    end
+    assert @lab.run_until(3) { without_a.() }, "b's network-LSA without a reaches a through d"
+    assert spf.pending?, 'SPF waits out the long delay'
+    assert_equal ['eth0'], @a.routes[[A['4.4.4.4'], 32]].next_hops.map(&:interface).uniq
+    lan = @a.interfaces['eth0']
+    assert_equal 2, lan.full_neighbors.size, "a's BFD has not fired"
+    @a.compute_labels
+    b = @a.ti_lfa_backups
+    assert_equal protected, b.routes.select { |_, x| x.is_a?(TiLfa::Backups::Backup) }.keys.sort
+    assert b.summaries.select { _1.interface == 'eth0' }.all?(&:held)
+    assert_empty b.repairs, 'nothing failed here yet'
+    # Now a's BFD says Down, b then c: the repairs are there to take.
+    lan.neighbors.each_value.find { _1.router_id == A['2.2.2.2'] }.kill(Bfd::EVENT)
+    @a.compute_labels
+    lan.neighbors.each_value.find { _1.router_id == A['3.3.3.3'] }.kill(Bfd::EVENT)
+    @a.compute_labels
+    b = @a.ti_lfa_backups
+    assert_equal protected, b.repairs.keys.sort
+    assert_equal ['eth1', A['10.0.14.2'], []], b.repairs['4.4.4.4/32'].to_a.first(3)
+    assert @lab.run_until(10) { @a.routes[[A['4.4.4.4'], 32]].next_hops.map(&:interface) == ['eth1'] }
+    assert_empty @a.ti_lfa_backups.repairs
+    assert_empty @a.ti_lfa_backups.summaries.select(&:held)
+  end
+
   # c-d at 10: d is through b and c at 20, on the one network. No one F:
   # the link's backup, fallback, counted with b, the lower router ID.
   def test_through_two_routers_on_a_network
