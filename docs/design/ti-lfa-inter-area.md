@@ -274,6 +274,8 @@ as it is.
 
 r3's link to s1, 10.0.39.0/30, moves to area 0.0.0.1, and so does the
 simulator (`simulator.area` in `s1/sim.yml`). r3 becomes the only ABR.
+Area 1 is a normal area, not stub or NSSA: a stub area takes no type 5,
+and an NSSA's ASBR sends type 7, so neither gives the type 4 case.
 t1 sits in area 1, behind s1, and becomes an ASBR with one external,
 172.16.10.0/24, type 2, no forwarding address.
 
@@ -304,16 +306,27 @@ is not E, so E's Node-SID follows the repair (the rule, 3).
 - The external has no Prefix-SID, so it ends at r3 as IP, the case
   7a's three external entries cover.
 - The exit is in `show.routes`' `exit`. The gate checks it is r3.
-- The six other rows, and r6's, do not change: their routes stay in
-  area 0.
+- r1's six other rows do not change: their routes stay in area 0.
+- **r6, the second PLR.** r6 protects its link to N, and t1 and the
+  external sit behind N from r6. Its backups go by f1, a neighbor in
+  P and Q, which is not E, so r3's Node-SID follows:
+
+  | At r6, to | Segments |
+  | --- | --- |
+  | t1 | 16003 (r3's SID in f1's SRGB), 23010 |
+  | 172.16.10.0/24 | 16003 |
+
+  Today r6's t1 backup is 16010, and the gate does not check it. Its
+  other rows, r1 to r5 and f1, do not change. These two rows run the
+  inter-area rule at a second PLR, with FRR as Q.
 
 ### The gate
 
 `test/lab/ti_lfa_test.sh`:
 
 - r3's `show.overview` says `abr: true`.
-- r1 has t1 and the external as inter-area and external routes, each
-  with the backup above, exit r3.
+- r1 and r6 have t1 and the external as inter-area and external
+  routes, each with the backup above, exit r3.
 - **The type 4 the external depends on.** r1's database holds a type 4
   from r3 for ASBR 10.255.0.10, and a type 5 from 10.255.0.10 for
   172.16.10.0/24 with forwarding address 0.0.0.0 (RFC 2328 16.4: with
@@ -341,6 +354,11 @@ what forwards):
 - tcpdump on r3's eth3, the link to s1, captures what leaves.
 - Toward t1: MPLS, label 30010, t1's index in s1's SRGB.
 - Toward the external: plain IPv4, to 172.16.10.1.
+- r1's eth1 stays down and its ospfd stopped until the capture ends.
+  Once either comes back, plain forwarding would reach r3 too, and the
+  case would no longer show the backup forwarding.
+- It runs before `srgb_change`, or after that is stopped: 30010
+  holds only while s1's SRGB starts at 30000.
 
 t1 stays simulated: s1 answers nothing, so the case counts packets
 captured, not replies. A capture can drop packets on a loaded host
@@ -349,7 +367,9 @@ captured, not replies. A capture can drop packets on a loaded host
 
 ### ABOUT.md and routescope
 
-- ABOUT.md gains the area, the two rows and a line on the exit.
+- ABOUT.md gains the area, the rows and a line on the exit. The
+  diagram and comments at the top of `ospf-tilfa.clab.yml`, and the
+  comments in `s1/sim.yml` and `r3/ospfd.conf`, change with it.
 - Its "simulator's behaviours" section has a paragraph pasted into
   the middle of a code span. 7c fixes it while it is there.
 - routescope runs its copy of the lab, made by `routescope-labs
