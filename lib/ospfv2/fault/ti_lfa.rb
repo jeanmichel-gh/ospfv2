@@ -120,22 +120,24 @@ module OSPFv2
        { unprotected: :costed_out }]
     ].freeze
 
-    # The first version's reasons of a route, not of the graph
+    # An inter-area and an external route behind the simulator
     # (docs/design/ti-lfa.md, "From repair to route"): the router under
-    # test is the PLR, with TI-LFA on its link to the simulator, and the
-    # route to +prefix+ through it is unprotected for +reason+. Each entry:
-    # [name, description, rfc, a simulator topology file, prefix, expect].
+    # test is the PLR, with TI-LFA on its link to the simulator, its only
+    # link. Step 7 repairs both toward their exit
+    # (docs/design/ti-lfa-inter-area.md), and with the link gone no exit is
+    # left: :no_path. Each entry: [name, description, rfc, a simulator
+    # topology file, prefix, expect].
     TI_LFA_ROUTES = [
-      [:ti_lfa_inter_area, 'a summary-LSA from an ABR behind the simulator: the route is inter-area, left to step 7',
+      [:ti_lfa_inter_area, 'a summary-LSA from an ABR behind the simulator, its only way: no exit is left',
        'RFC 5286 6.3',
        { 'routers' => [{ 'name' => 'abr', 'id' => '10.255.1.1', 'summaries' => [{ 'prefix' => '198.51.100.0/24', 'metric' => 10 }] }],
          'links' => [%w[sim abr]] },
-       '198.51.100.0/24', { unprotected: :inter_area }],
-      [:ti_lfa_external, 'an AS-external-LSA from an ASBR behind the simulator: the route is external, left to step 7',
+       '198.51.100.0/24', { unprotected: :no_path }],
+      [:ti_lfa_external, 'an AS-external-LSA from an ASBR behind the simulator, its only way: no exit is left',
        'RFC 5286 6.3',
        { 'routers' => [{ 'name' => 'asbr', 'id' => '10.255.1.2', 'externals' => [{ 'prefix' => '203.0.113.0/24', 'metric' => 20 }] }],
          'links' => [%w[sim asbr]] },
-       '203.0.113.0/24', { unprotected: :external }]
+       '203.0.113.0/24', { unprotected: :no_path }]
     ].freeze
 
     # Adj-SIDs, as Fault.ti_lfa_area gives them: router N's own labels

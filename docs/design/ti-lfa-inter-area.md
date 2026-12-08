@@ -202,6 +202,39 @@ steps 4a and 4b did.
 - **7a.** The exits, the choice, the labels, the 6.3 checks, the
   catalog and its unit tests, `show.ti_lfa`'s new reasons, the README
   and ospf-cli forms.
+
+  As built:
+  - `TiLfa#post` keeps one post-convergence tree per failure.
+    `TiLfa::Backups#exit_backup` reads each exit's distance in it, then
+    repairs toward the exit it picks. A Backup has `exit`. `show.routes`
+    gives it as `exit`, and ospf-cli's `show ospf backup spf` says
+    "exit".
+  - `Fault::TI_LFA_AREAS` (`fault/ti_lfa_areas.rb`), eleven entries.
+    There is no separate entry for a route with no Prefix-SID: the
+    three external entries have none, so each ends at E as IP.
+    `test/unit/core/ti_lfa_areas_test.rb` builds each entry on a
+    CoreLab and holds the PLR's backup to it. Each rule was broken
+    alone and failed its own entries:
+    - the pre-failure exit only;
+    - no Node-SID for E;
+    - the forwarding address ignored;
+    - each of the four 6.3 checks;
+    - type 4 exits;
+    - the N flag below.
+  - **A fix it needed.** An ABR propagated its own loopback into its
+    other areas without the N flag. So it had no Node-SID there, and a
+    repair toward it was `no_sid`. RFC 7684 section 2.1: "The flag is
+    preserved when the OSPFv2 Extended Prefix Opaque LSA is propagated
+    between areas." `Area#sr_specs` now keeps N on our own loopback.
+  - **Not fixed:** ospfd still drops N on other routers' prefixes it
+    propagates. Keeping it there would make `SrLabels#node_sid` take
+    another router's loopback as the ABR's Node-SID. That function
+    would have to tell an advertiser's own prefix first.
+  - CoreLab's routers do not forward IP. So in
+    `ti_lfa_ia_virtual_link`, the endpoints of the virtual link are
+    neighbors in area 1.
+  - `ti_lfa_inter_area` and `ti_lfa_external`, the simulator's entries
+    (4b), are now `no_path`: the protected link is the PLR's only link.
 - **7b.** The namespace lab in two areas, with FRR, and the packets at
   the PLR.
 - **7c.** Only if open question 3 is yes: `ospf-tilfa` gains a second

@@ -87,7 +87,7 @@ module OSPFv2
         def to_s = "#{destination}: another primary next hop, #{next_hops.join(', ')}"
       end
 
-      attr_reader :graph, :root
+      attr_reader :graph, :root, :primary
 
       def initialize(graph, root:, max_depth: MAX_DEPTH, max_metric: MAX_LINK_METRIC)
         @graph = graph
@@ -96,7 +96,13 @@ module OSPFv2
         @max_metric = max_metric
         @primary = graph.tree(root)
         @first_hops = {}
+        @post = {}.compare_by_identity
       end
+
+      # The post-convergence tree, SPT_new(R, X) (section 3), for
+      # +failure+: one per failure. An inter-area or external route reads
+      # its exits' distances in it (docs/design/ti-lfa-inter-area.md).
+      def post(failure) = @post[failure] ||= @graph.tree(@root, failure: failure)
 
       # The failure of our link to +neighbor+, a router over a
       # point-to-point link or a network we are on; +key+, our address on
@@ -147,7 +153,7 @@ module OSPFv2
       def repair(destination, failure)
         return Unprotected.new(destination, failure, :neighbor) if failure.node? && destination == failure.b
 
-        post = @graph.tree(@root, failure: failure)
+        post = post(failure)
         return Unprotected.new(destination, failure, :no_path) unless post.reached?(destination)
 
         path = post.path(destination)
