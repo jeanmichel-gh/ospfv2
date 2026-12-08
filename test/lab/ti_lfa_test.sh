@@ -167,10 +167,12 @@ type4_and_type5() {
 }
 # What leaves r3 for s1 while r1's ospfd is stopped and its eth1 down:
 # pings from r1's loopback to t1 and to t1's external, captured on r3's
-# eth3. Prints tcpdump's lines.
+# eth3. Prints tcpdump's lines. icmp comes first in the filter: in a BPF
+# filter, mpls moves the offsets of what follows into the MPLS payload,
+# so "mpls or icmp" never matches a plain IP packet.
 exit_capture() {
   local f="$BASE/exit.txt" p
-  docker exec "clab-$NAME-r3" timeout 8 tcpdump -nn -l -i eth3 'mpls or icmp' > "$f" 2>/dev/null &
+  docker exec "clab-$NAME-r3" timeout 8 tcpdump -nn -l -i eth3 'icmp or mpls' > "$f" 2>/dev/null &
   p=$!
   sleep 1
   sudo nsenter -t "$(pid r1)" -n ping -q -i 0.2 -c 5 -W 1 -I 10.255.0.1 10.255.0.10 >/dev/null 2>&1
