@@ -102,6 +102,14 @@ jobs:
       # netlink_test.rb's label routes need MPLS in the kernel.
       - run: sudo modprobe mpls_router && sudo modprobe mpls_iptunnel && test -e /proc/sys/net/mpls/platform_labels
       - run: sudo -E env "PATH=$PATH" bundle exec ruby -Ilib -Itest test/integration/netlink_test.rb
+      # What FRR this job ran (routescope protocol-conventions.md,
+      # amendment 1's rule 5): each FRR image on the machine with its
+      # digest, and native FRR's version. Images stay named by tag.
+      - name: FRR that ran
+        if: always()
+        run: |
+          docker images --digests --format '{{.Repository}}:{{.Tag}} {{.Digest}}' 2>/dev/null | grep -i frr || echo "no FRR image"
+          dpkg-query -W -f='native frr ${Version}\n' frr 2>/dev/null || echo "no native FRR"
 
   # TI-LFA's catalog on real routers (docs/design/ti-lfa.md, step 5) and
   # its inter-area and external routes in two areas (ti-lfa-inter-area.md,
@@ -176,6 +184,14 @@ jobs:
             sudo -E env "PATH=$PATH" OSPFV2_FRR=1 bundle exec ruby -Ilib -Itest $file $args < /dev/null || status=1
           done <<< "$RUN"
           exit $status
+      # What FRR this job ran (routescope protocol-conventions.md,
+      # amendment 1's rule 5): each FRR image on the machine with its
+      # digest, and native FRR's version. Images stay named by tag.
+      - name: FRR that ran
+        if: always()
+        run: |
+          docker images --digests --format '{{.Repository}}:{{.Tag}} {{.Digest}}' 2>/dev/null | grep -i frr || echo "no FRR image"
+          dpkg-query -W -f='native frr ${Version}\n' frr 2>/dev/null || echo "no native FRR"
 
   # FRR as the TI-LFA PLR, held to what FRR 10.5.1 did (the FRR hashes in
   # the two files): on the Monday run and by hand, not on pull requests.
@@ -232,6 +248,14 @@ jobs:
             sudo -E env "PATH=$PATH" OSPFV2_FRR=1 bundle exec ruby -Ilib -Itest $file $args < /dev/null || status=1
           done <<< "$RUN"
           exit $status
+      # What FRR this job ran (routescope protocol-conventions.md,
+      # amendment 1's rule 5): each FRR image on the machine with its
+      # digest, and native FRR's version. Images stay named by tag.
+      - name: FRR that ran
+        if: always()
+        run: |
+          docker images --digests --format '{{.Repository}}:{{.Tag}} {{.Digest}}' 2>/dev/null | grep -i frr || echo "no FRR image"
+          dpkg-query -W -f='native frr ${Version}\n' frr 2>/dev/null || echo "no native FRR"
 
   docker:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
@@ -271,6 +295,14 @@ jobs:
         with:
           ruby-version: '3.3'
       - run: test/lab/lab_test.sh
+      # What FRR this job ran (routescope protocol-conventions.md,
+      # amendment 1's rule 5): each FRR image on the machine with its
+      # digest, and native FRR's version. Images stay named by tag.
+      - name: FRR that ran
+        if: always()
+        run: |
+          docker images --digests --format '{{.Repository}}:{{.Tag}} {{.Digest}}' 2>/dev/null | grep -i frr || echo "no FRR image"
+          dpkg-query -W -f='native frr ${Version}\n' frr 2>/dev/null || echo "no native FRR"
 
   # The containerlab lab: "lab new --containerlab", deployed with
   # containerlab, a link failing and ospfd going round by BIRD.
@@ -294,6 +326,14 @@ jobs:
       - run: bash -c "$(curl -sL https://get.containerlab.dev)"
       - run: test/lab/pull.sh quay.io/frrouting/frr:10.2.1
       - run: test/lab/clab_test.sh
+      # What FRR this job ran (routescope protocol-conventions.md,
+      # amendment 1's rule 5): each FRR image on the machine with its
+      # digest, and native FRR's version. Images stay named by tag.
+      - name: FRR that ran
+        if: always()
+        run: |
+          docker images --digests --format '{{.Repository}}:{{.Tag}} {{.Digest}}' 2>/dev/null | grep -i frr || echo "no FRR image"
+          dpkg-query -W -f='native frr ${Version}\n' frr 2>/dev/null || echo "no native FRR"
 
   # BFD with FRR: routescope/labs/ospf-bfd, its gate. BFD Up on both and
   # the neighbor Full; the link at 100% loss, the neighbor Down in under a
@@ -318,6 +358,14 @@ jobs:
       - run: bash -c "$(curl -sL https://get.containerlab.dev)"
       - run: test/lab/pull.sh quay.io/frrouting/frr:10.2.1
       - run: test/lab/bfd_test.sh
+      # What FRR this job ran (routescope protocol-conventions.md,
+      # amendment 1's rule 5): each FRR image on the machine with its
+      # digest, and native FRR's version. Images stay named by tag.
+      - name: FRR that ran
+        if: always()
+        run: |
+          docker images --digests --format '{{.Repository}}:{{.Tag}} {{.Digest}}' 2>/dev/null | grep -i frr || echo "no FRR image"
+          dpkg-query -W -f='native frr ${Version}\n' frr 2>/dev/null || echo "no native FRR"
 
   # SR-MPLS: routescope/labs/ospf-sr-frr, ospfd between two FRR routers,
   # and ospf-sr, four ospfd routers (test/lab/sr_test.sh, the step 4 gate
@@ -354,6 +402,14 @@ jobs:
       - run: bash -c "$(curl -sL https://get.containerlab.dev)"
       - run: test/lab/pull.sh quay.io/frrouting/frr:10.2.1
       - run: test/lab/sr_test.sh
+      # What FRR this job ran (routescope protocol-conventions.md,
+      # amendment 1's rule 5): each FRR image on the machine with its
+      # digest, and native FRR's version. Images stay named by tag.
+      - name: FRR that ran
+        if: always()
+        run: |
+          docker images --digests --format '{{.Repository}}:{{.Tag}} {{.Digest}}' 2>/dev/null | grep -i frr || echo "no FRR image"
+          dpkg-query -W -f='native frr ${Version}\n' frr 2>/dev/null || echo "no native FRR"
 
   # TI-LFA: routescope/labs/ospf-tilfa, six ospfd routers and FRR in a
   # ring, a broadcast network, the simulator (test/lab/ti_lfa_test.sh, step
@@ -380,6 +436,14 @@ jobs:
       - run: bash -c "$(curl -sL https://get.containerlab.dev)"
       - run: test/lab/pull.sh quay.io/frrouting/frr:10.2.1
       - run: test/lab/ti_lfa_test.sh
+      # What FRR this job ran (routescope protocol-conventions.md,
+      # amendment 1's rule 5): each FRR image on the machine with its
+      # digest, and native FRR's version. Images stay named by tag.
+      - name: FRR that ran
+        if: always()
+        run: |
+          docker images --digests --format '{{.Repository}}:{{.Tag}} {{.Digest}}' 2>/dev/null | grep -i frr || echo "no FRR image"
+          dpkg-query -W -f='native frr ${Version}\n' frr 2>/dev/null || echo "no native FRR"
 
   # The BGP labs: three iBGP speakers in one AS (FRR, FRR, BIRD), then an
   # OSPF domain redistributed into BGP and carried into that AS.
@@ -405,6 +469,14 @@ jobs:
       - run: test/lab/bgp_test.sh ibgp
       - run: SKIP_BUILD= test/lab/bgp_test.sh ospf-bgp
       - run: SKIP_BUILD=1 test/lab/bgp_test.sh isis-bgp
+      # What FRR this job ran (routescope protocol-conventions.md,
+      # amendment 1's rule 5): each FRR image on the machine with its
+      # digest, and native FRR's version. Images stay named by tag.
+      - name: FRR that ran
+        if: always()
+        run: |
+          docker images --digests --format '{{.Repository}}:{{.Tag}} {{.Digest}}' 2>/dev/null | grep -i frr || echo "no FRR image"
+          dpkg-query -W -f='native frr ${Version}\n' frr 2>/dev/null || echo "no native FRR"
 
   # Nokia SR Linux in a containerlab lab: the simulator and ospfd Full with
   # it, the simulated area's routes on ospfd through it. Its answers to a
