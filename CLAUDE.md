@@ -184,6 +184,45 @@ Each of these is in the code. Follow it there, and in new code.
   helpers on `String` and `Symbol` remain (`REVIEW.md` item 7); add none.
 * `# frozen_string_literal: true` at the top of every Ruby file.
 
+## Interop in stages, and receive policies
+
+routescope's `docs/design/protocol-conventions.md`, amendments 1 and 2
+(approved 2026-12-08, routescope #519), hold in every protocol
+repository:
+
+- **Wire interop while a feature is built.** One small required test
+  in `test/interop`: each side originates the feature's information
+  where it supports it, and each reads the other's. LSDB entries for
+  OSPF and IS-IS; routes and attributes for BGP; the session and its
+  negotiated detection time for BFD; frames both ways against the
+  kernel's VTEP for VXLAN. The feature's spec says which case applies:
+  a peer implements it in a release (this test); no peer does (a
+  wire-format test against the RFC's encoding instead, peer interop
+  recorded as unverified); or nothing changes on the wire (no new wire
+  test).
+- **Correctness from our own tests**: the catalog, the test tiers, our
+  own router in namespaces. FRR is not the reference.
+- **The required gate.** Every interop test already in CI stays. A
+  feature that claims mixed-vendor forwarding or failover has one
+  required test of that claim.
+- **FRR's behaviour last.** FRR as the router under test, and the
+  fault matrix's peer columns, run only when the feature's spec selects
+  them, as its last step. The matrix marks each peer column run,
+  deferred or skipped; our own receiver's column is required. What
+  this finds in FRR is recorded, not chased.
+- **What ran is recorded**: each CI job prints the digest of each FRR
+  image it pulls and the version of native FRR. Images stay named by
+  tag; one is pinned by digest only if a printed digest shows its tag
+  moved.
+- **Receive policies** keep decoding, a finding's disposition and
+  permission to change state apart. `:rfc` and `:lenient` change
+  protocol state the same way; `:lenient` only logs and captures more.
+  `:strict` escalates a finding only where its rule allows a choice
+  (RFC 7606 section 3 fixes the action for some BGP attributes).
+
+TI-LFA's steps 8 and 9, not started, put their FRR halves at the end;
+step 7c stays "only if wanted".
+
 ## RFCs
 
 RFC 2328 is the base, and almost every citation in the code is to it. The
