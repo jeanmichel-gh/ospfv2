@@ -844,6 +844,17 @@ Selection and participation run on the event loop after SPF, on the SPF
 scheduler (RFC 8405). A FAD change waits for the same delay. Tests run
 on `Clock::Fake`.
 
+As built in step 5, they ran on every label computation instead, from
+the live LSDB: an opaque LSA or an adjacency change moved N's routes at
+once. Measured 2026-12-08: with SPF held 30 s, BFD Down moved N's route
+in 0.25 s. Fixed then: only an SPF run selects the FADs and computes
+the trees, and a Router Information or extended link LSA, or a commit
+that changes the algorithms, asks for one while an algorithm is
+configured. A label computation between runs keeps the last trees, as
+it keeps the last route table. TI-LFA per algorithm needs it
+(`docs/design/ti-lfa-flex-algo.md`): its repairs last until SPF moves
+the routes.
+
 ### 9. Logs and capture
 
 The `flex_algo` event, at info. `ospfv2 capture` names the new TLVs,

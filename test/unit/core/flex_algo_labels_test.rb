@@ -25,10 +25,14 @@ class TestCoreFlexAlgoLabels < Test::Unit::TestCase
 
   def p2p(cost) = { type: :p2p, cost: cost }
 
-  def setup
+  def setup = build
+
+  # +spf+: a's RFC 8405 timers.
+  def build(spf: {})
     @lab = CoreLab.new
-    ab, ac, bd, cd = Array.new(4) { @lab.segment }
-    @a = @lab.router('1.1.1.1', [ab, '10.0.12.1/30', p2p(1)], [ac, '10.0.13.1/30', p2p(5)], [:passive, '1.1.1.1/32'])
+    ab, ac, bd, cd = @segs = Array.new(4) { @lab.segment }
+    @a = @lab.router('1.1.1.1', [ab, '10.0.12.1/30', p2p(1)], [ac, '10.0.13.1/30', p2p(5)], [:passive, '1.1.1.1/32'],
+                     spf: spf)
     @b = @lab.router('2.2.2.2', [ab, '10.0.12.2/30', p2p(1)], [bd, '10.0.24.1/30', p2p(1)], [:passive, '2.2.2.2/32'])
     @c = @lab.router('3.3.3.3', [ac, '10.0.13.2/30', p2p(5)], [cd, '10.0.34.1/30', p2p(5)], [:passive, '3.3.3.3/32'])
     @d = @lab.router('4.4.4.4', [bd, '10.0.24.2/30', p2p(1)], [cd, '10.0.34.2/30', p2p(5)], [:passive, '4.4.4.4/32'])
@@ -45,7 +49,7 @@ class TestCoreFlexAlgoLabels < Test::Unit::TestCase
                           flex_algo: { K => { participate: true, index: index, definition: definition } } }
   end
 
-  def converge(b_index: 102, b_base_index: 2)
+  def converge(b_index: 102, b_base_index: 2, timeout: 120)
     sr(@a, 0)
     sr(@b, 1, attributes: { 'eth1' => { affinity: [RED] } }, index: b_index)
     @b.segment_routing = @b.segment_routing.merge(index: b_base_index)
@@ -53,7 +57,7 @@ class TestCoreFlexAlgoLabels < Test::Unit::TestCase
     sr(@d, 3, attributes: { 'eth0' => { affinity: [RED] } }, definition: FAD)
     @fib.attach(@a)
     @lab.start
-    assert @lab.run_until(120) { @kernel.labels.key?(16_104) && @kernel.labels.key?(16_004) }
+    assert @lab.run_until(timeout) { @kernel.labels.key?(16_104) && @kernel.labels.key?(16_004) }
     @lab.advance(10)
   end
 
@@ -120,5 +124,45 @@ class TestCoreFlexAlgoLabels < Test::Unit::TestCase
     assert backups.key?(16_004)
     refute backups.key?(16_104)
     refute backups.key?(16_102)
+  end
+
+  # docs/design/flex-algo.md, "8. Time": 128's tree is computed on the
+  # SPF scheduler (RFC 8405), as algorithm 0's routes are. With a's SPF
+  # held 30 s, a change that moves 128's route waits for that run: a color
+  # 128 excludes on c's link to d, sent in c's extended link LSA; then
+  # the label computations it sets off keep the last tree.
+  HELD = { initial: 30, short: 30, long: 30 }.freeze
+
+  def d_by(r = @a) = r.flex_trees[[0, K]].routes[[A['4.4.4.4'], 32]]&.next_hops&.map(&:interface)
+
+  def test_a_color_waits_for_spf
+    build(spf: HELD)
+    converge(timeout: 300)
+    assert @lab.run_until(120) { @a.spf.pending? == false }
+    assert_equal ['eth1'], d_by
+    sr(@c, 2, attributes: { 'eth1' => { affinity: [RED] } })
+    assert @lab.run_until(10) { @a.spf.pending? }, "c's LSA asked a for SPF"
+    seen = @lab.loop.clock.now
+    @lab.advance(25)
+    assert_equal ['eth1'], d_by, '128 still by c, SPF has not run'
+    assert @kernel.labels.key?(16_104)
+    assert @lab.run_until(30) { d_by.nil? }, 'SPF ran: d is cut off in 128'
+    assert_operator @lab.loop.clock.now - seen, :>=, 25
+    assert @lab.run_until(10) { !@kernel.labels.key?(16_104) }
+  end
+
+  # BFD Down on a's link to c, no TI-LFA: algorithm 0 and 128 both wait
+  # for SPF. 128's tree keeps its route by c, whose label route goes as
+  # c's neighbor does; SPF finds d cut off in 128.
+  def test_bfd_down_waits_for_spf
+    build(spf: HELD)
+    converge(timeout: 300)
+    assert @lab.run_until(120) { @a.spf.pending? == false }
+    @segs[1].drop_if { true }
+    @a.interfaces['eth1'].neighbors.each_value.first.kill(Bfd::EVENT)
+    @lab.advance(25)
+    assert @a.spf.pending?
+    assert_equal ['eth1'], d_by, '128 still by c'
+    assert @lab.run_until(30) { d_by.nil? }
   end
 end

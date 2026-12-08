@@ -338,10 +338,16 @@ module OSPFv2
       # LSA or an adjacency, which run no SPF.
       # +notify+: tell the route listeners (the FIB) when the label table
       # changed; an SPF run that changed routes tells them itself.
-      def compute_labels(notify: true)
+      # +spf+: an SPF run. Only it selects each algorithm's FAD and
+      # computes its trees again (docs/design/flex-algo.md, "8. Time": on
+      # the SPF scheduler, RFC 8405); a label computation between runs
+      # keeps the last trees, as it keeps the last route table.
+      def compute_labels(notify: true, spf: false)
         @labels_pending = false
-        update_flex_algo
-        compute_flex_trees
+        if spf
+          update_flex_algo
+          compute_flex_trees
+        end
         old = @sr_labels&.sids
         before = @sr_labels && [@sr_labels.entries, @sr_labels.out_labels]
         @sr_labels = @sr && @opaque ? SrLabels.new(self).build : nil
@@ -481,9 +487,14 @@ module OSPFv2
       end
 
       def segment_routing=(sr)
+        flex_was = @sr&.[](:flex_algo)
         @sr = sr&.dup&.freeze
         @adj_labels.clear unless @sr && @adj_labels.values.all? { in_block?(_1, @sr[:srlb]) }
         update_flex_algo
+        # A change of flexible algorithms: their trees wait for the SPF run
+        # it asks for ("8. Time"). Link attributes come back as an extended
+        # link LSA, which asks for one itself.
+        @spf.trigger(:config, 'flex-algo', source: { source: 'config' }) if @running && flex_was != @sr&.[](:flex_algo)
         self.sr_capabilities = sr && { algorithms: [0], srgb: [sr[:srgb]], srlb: [sr[:srlb]] }
       end
 
@@ -502,8 +513,8 @@ module OSPFv2
       # Selects each area's winning FADs again (RFC 9350 section 5.3). A
       # change of winner, participation or reason is a flex_algo event; a
       # change of participation originates the area's RI and Node-SID
-      # LSAs again. After each label computation (each SPF run, each
-      # opaque LSA change) and each commit.
+      # LSAs again. After each SPF run and each commit
+      # (docs/design/flex-algo.md, "8. Time").
       def update_flex_algo
         cfg = @sr && @opaque ? (@sr[:flex_algo] || {}) : {}
         as = @as_lsdb.live.select { _1.type == 11 && (_1.ls_id >> 24) == RouterInformation::OPAQUE_TYPE && reachable?(_1.advr) }
@@ -1440,8 +1451,19 @@ module OSPFv2
 
       def lsdb_changed(lsa, _old, area = nil)
         return unless @running
-        # Opaque LSAs run no SPF: only the label table reads them.
-        return schedule_labels if OPAQUE.include?(lsa.type)
+        # Opaque LSAs run no SPF: only the label table reads them. But the
+        # ones flex-algo's selection and trees read, a Router Information
+        # LSA (FADs, SR-Algorithm) and an extended link LSA (the ASLA),
+        # run SPF while an algorithm is configured: those wait for the SPF
+        # scheduler as a topology change does (docs/design/flex-algo.md,
+        # "8. Time").
+        if OPAQUE.include?(lsa.type)
+          if flex_input?(lsa)
+            @spf.trigger(lsa.type_name, "#{Addr.to_s(lsa.ls_id)} from #{Addr.to_s(lsa.advr)}",
+                         lsa: lsa.instance_fields.merge(type: lsa.type, age: lsa.age), source: @arrival || { source: 'unknown' })
+          end
+          return schedule_labels
+        end
         # SPF never uses our own summaries and externals: no run for them,
         # but show.topology lists them.
         if lsa.advr == @router_id && [3, 4, 5, 7].include?(lsa.type)
@@ -1450,6 +1472,13 @@ module OSPFv2
         end
         @spf.trigger(lsa.type_name, lsa.type == 1 ? Addr.to_s(lsa.advr) : "#{Addr.to_s(lsa.ls_id)} from #{Addr.to_s(lsa.advr)}",
                      lsa: lsa.instance_fields.merge(type: lsa.type, age: lsa.age), source: @arrival || { source: 'unknown' })
+      end
+
+      # An opaque LSA flex-algo reads, while an algorithm is configured.
+      def flex_input?(lsa)
+        return false if (@sr&.[](:flex_algo) || {}).empty? || ![10, 11].include?(lsa.type)
+
+        [RouterInformation::OPAQUE_TYPE, ExtendedLink::OPAQUE_TYPE].include?(lsa.ls_id >> 24)
       end
 
       def spf_areas
@@ -1470,7 +1499,7 @@ module OSPFv2
       def replace_routes(table, reasons, duration, started: @loop.clock.wall)
         diff = Spf.diff(@route_table.routes, table.routes)
         @route_table = table
-        compute_labels(notify: diff.empty?)
+        compute_labels(notify: diff.empty?, spf: true)
         n = @spf.runs
         fib = nil
         unless diff.empty?

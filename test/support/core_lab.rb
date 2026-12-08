@@ -27,8 +27,9 @@ class CoreLab
   end
 
   # Each link is [hub, 'address/len', options] or [:passive, 'address/len'].
-  def router(rid, *links, start: false)
-    r = Core::Instance.new(router_id: rid, loop: @loop, random: Random.new(@seed + @routers.size),
+  # +spf+: the router's RFC 8405 timers (SpfScheduler::DEFAULTS).
+  def router(rid, *links, start: false, spf: {})
+    r = Core::Instance.new(router_id: rid, loop: @loop, random: Random.new(@seed + @routers.size), spf: spf,
                            logger: ->(level, msg) { @log << "#{rid} #{msg}" unless level == :debug })
     links.each_with_index do |(hub, addr, opts), i|
       opts ||= {}

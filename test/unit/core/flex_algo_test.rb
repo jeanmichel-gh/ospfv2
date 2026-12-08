@@ -210,7 +210,9 @@ class TestCoreFlexAlgo < Test::Unit::TestCase
       body = RI::Body.new(tlvs: [RI::Capabilities.new(bits: 0), RI::SrAlgorithm.new(algorithms: [0])] + fads).encode
       lsa = Lsa.build(type: 10, ls_id: '4.0.0.0', advr: '9.9.9.9', seq: 0x8000_0001, body: body, options: 0x42)
       a.receive_update(lab.neighbor(a, '2.2.2.2'), Wire::LinkStateUpdate.new(lsas: [lsa]))
-      lab.advance(1)
+      # The selection waits for SPF (flex-algo.md, "8. Time"): at most
+      # RFC 8405's long delay, 5 s.
+      lab.advance(6)
       assert_equal winner, a.flex_algo(0)[128][:winner][:router_id], policy.to_s
     end
   end
