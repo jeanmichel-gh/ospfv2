@@ -5,6 +5,8 @@ questions at the end keep their recommended answers until the owner
 changes them. Step 1 is built (#87), 2a (#89), 2b (#91), 2c (#92), 3 (#93),
 4a (#94) and 4b, below. A fix to 2b and 2c, a backup held until SPF
 moves its route, is in `docs/design/ti-lfa-held-backups.md`.
+The repair taken at detection, for BFD Down and the dead interval, is
+drafted in `docs/design/ti-lfa-repair-on-detection.md`.
 
 This is step 6 of `docs/design/sr-ospf.md`, left there for "a spec of
 its own", and step 10 of `docs/design/flex-algo.md`, TI-LFA per
