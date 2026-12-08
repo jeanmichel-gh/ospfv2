@@ -314,16 +314,38 @@ is not E, so E's Node-SID follows the repair (the rule, 3).
 - r3's `show.overview` says `abr: true`.
 - r1 has t1 and the external as inter-area and external routes, each
   with the backup above, exit r3.
+- **The type 4 the external depends on.** r1's database holds a type 4
+  from r3 for ASBR 10.255.0.10, and a type 5 from 10.255.0.10 for
+  172.16.10.0/24 with forwarding address 0.0.0.0 (RFC 2328 16.4: with
+  no forwarding address, the route goes to the ASBR, here found
+  through the type 4).
 - The cases that name t1 today: the t1 row and the `stale_lsa` one
   take the new segments. `srgb_change` and `flap` look only at r3,
   which reaches t1 inside area 1, so they keep their answers.
+- **`stale_lsa` covers the external too.** While it runs, r3 drops t1,
+  so it withdraws the type 4, and r1 loses the external route and its
+  backup with its route to t1. Stopped, r1 has both again, each with
+  the backup above. That runs the ASBR's resolution the row is for.
 - `ti_lfa_repairs.rb` prints routes beyond the loopbacks: the
   external too, and `exit` when a backup has one.
 
-Not added: a failover over the new routes. t1 is simulated, so a
-packet to it stops at s1; and the repair is the same path as r3's,
-which the failover case already counts. `kernel_ti_lfa_test.rb` holds
-the packets of an inter-area repair (7b).
+**What leaves r3 during the repair.** The failover flow ends at r3,
+and 7b's packet test looks only at the repair's first hop. So no case
+yet sees r3 act on the labels 7c adds: swap t1's Prefix-SID toward s1,
+or hand the external back to IP. One case does, during the existing
+failover with ospfd stopped at r1 (the kernel alone, so the backup is
+what forwards):
+
+- r1 sends a few pings from its loopback to t1, 10.255.0.10, and a
+  few to 172.16.10.1.
+- tcpdump on r3's eth3, the link to s1, captures what leaves.
+- Toward t1: MPLS, label 30010, t1's index in s1's SRGB.
+- Toward the external: plain IPv4, to 172.16.10.1.
+
+t1 stays simulated: s1 answers nothing, so the case counts packets
+captured, not replies. A capture can drop packets on a loaded host
+(ABOUT.md, "Failover"), so it asks for at least one of each, not all.
+`kernel_ti_lfa_test.rb` (7b) still holds the stack at the first hop.
 
 ### ABOUT.md and routescope
 
