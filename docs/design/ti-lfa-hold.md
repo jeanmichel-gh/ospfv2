@@ -1,9 +1,10 @@
 # TI-LFA step 9: holding the repair, and label routes in the kernel
 
-Status: 9a approved by the owner, 2026-12-08. 9b and 9c wait for the
-owner's approval of this revision, after the owner's second review of
-2026-12-08 (the last section). No code for 9b or 9c until then. The owner said "both" on 2026-12-08: holding the alternate,
-and a label route's backup in the kernel. Step 9 of
+Status: 9a and 9c approved by the owner, 2026-12-08. 9b waits for the
+owner's approval of this revision, after the owner's third review of
+2026-12-08 (the last section). No code for 9b until then. The owner
+said "both" on 2026-12-08: holding the alternate, and a label route's
+backup in the kernel. Step 9 of
 `docs/design/ti-lfa.md`.
 
 ## What step 9 is
@@ -219,13 +220,40 @@ since may have made wrong.
   loop-free check, so it is never a fallback, and the staged primary
   through it is never one either.
 
+  **The proof must hold for the topology now, not only the previous
+  SPF's.** Both kinds of fallback are proved by Inequality 1 on the
+  previous SPF's database. (An equal-cost survivor N meets it there:
+  Distance_opt(N, D) is Distance_opt(S, D) less the cost of S's link to
+  N.) RFC 5286 section 3.1 guarantees that condition "will not result
+  in a loop after a link failure"; it says nothing of another change.
+  So the proof is kept only while every change since that SPF run
+  removes links at S, and nothing else:
+  - S's own links, in S's router-LSA, or S on a broadcast network;
+  - a neighbor's link to S, in its router-LSA, or S in a network-LSA.
+
+  Such a removal keeps Inequality 1 true. N's shortest path to D does
+  not go through S (else N's distance to D would be at least
+  Distance_opt(N, S) + Distance_opt(S, D)), so removing S's links leaves
+  Distance_opt(N, D) as it was; and removing links can only make
+  Distance_opt(N, S) and Distance_opt(S, D) longer. Any other change,
+  even a removal elsewhere, can move N's path through S: a metric raised
+  on N's path to D, a link on it gone, a node gone. Then the proof is
+  void. The comparison is the one "When" uses, by routing content and
+  per link, against the previous SPF's database.
+
+  ospfd does not prove it again on the new database: that is a reverse
+  SPF from N, and the fresh SPF run is already scheduled. With the
+  proof void, the route has no safe fallback: check 4, withdrawn until
+  that run.
+
   When that SPF runs, its routes go to the kernel as today. Whether
   they are held again is decided afresh: a second failure is not a
   single local failure, so no hold.
 - **The repair alone fails** (its interface or first hop goes, or rule
   5 drops it), with no other change yet: the same four checks, for
-  that route. The failure will change LSAs and trigger SPF; the other
-  held routes follow the rule above when it does.
+  that route. A failure at S removes only S's links, so the fallbacks'
+  proof still holds. The failure will change LSAs and trigger SPF; the
+  other held routes follow the rule above when it does.
 
 The case the first review named: a second failure takes down the
 first hop of a staged primary. The staged primary is dropped; the
@@ -234,6 +262,10 @@ fallback, else is withdrawn, until the SPF run for the new topology.
 The case the second review named: in Figure 5 the repair through N1
 fails while N2 is up and still routes D through S. N2 is no safe
 fallback, so D's routes are withdrawn until SPF runs.
+The case the third review named: a fallback stays up while an
+unrelated change moves its path to D through S. The change voids the
+proof, so the route takes no fallback; if its repair also fails, it is
+withdrawn until SPF runs.
 
 The adjacency coming back is an LSA change: the hold ends that way.
 Link-up is never held (RFC 8333 section 8).
@@ -386,13 +418,21 @@ So:
     through S. D's IP and label routes are withdrawn, not sent to N2,
     until S's next SPF run. With an equal-cost survivor instead (a
     variant with two links S to N1), the route takes the survivor.
+  - **The fallback stays up, its path changes.** A variant of Figure 5
+    where D's route has a safe fallback through a neighbor X. During
+    the hold, X's router-LSA raises the metric of X's link towards D,
+    so X's shortest path to D now goes through S; X stays up. Then the
+    repair's link fails. D's routes are withdrawn, not sent to X, until
+    S's next SPF run. The control: with no change at X, only a second
+    failure at S, the route takes the fallback through X.
   - A route whose new primary was loop-free before is not held: a
     variant where N2's metric to D makes it loop-free.
   - Two failures in one SPF window: no hold.
   - Each rule broken once must fail its test: the loop-free check left
     out; the unrelated change ignored; a staged primary installed on a
     second failure; refreshes counted as changes; a live next hop taken
-    as a fallback without the loop-free check.
+    as a fallback without the loop-free check; a fallback taken after a
+    change not at S.
 - **The batch.** On a fake netlink socket, then in namespaces:
   - 1000 label routes swapped in one batch, read back;
   - a failed replacement between successful ones (a next hop on an
@@ -501,6 +541,16 @@ Each has a recommended answer.
 8. **Part B's deliverable.** *Recommended: faster daemon-driven MPLS
    failover,* the batch and its recovery. A kernel-resident backup for
    label routes stays open, with the measurements that show why.
+9. **A held repair after an unrelated change.** *Recommended: as
+   today.* A TI-LFA repair is also proved on the database before the
+   failure, so the third review's argument reaches it as well. But
+   `ti-lfa-held-backups.md` (approved) already keeps a taken repair
+   until the next SPF run, whatever else changes, and for IP routes the
+   kernel holds the backup alone. The hold changes nothing there: check
+   2 keeps the repair exactly as ospfd does today. Withdrawing a valid
+   repair on any change would lose traffic on every unrelated LSA in
+   the window. If the owner wants it, it is its own change to the
+   held-backups rule, for held routes and the rest alike.
 
 ## From the review of 2026-12-08
 
@@ -588,3 +638,25 @@ the RFCs and the code first.
    measures its own code before and after, as the review asks.
 
 Nothing in this review is disputed.
+
+## From the owner's third review, 2026-12-08
+
+The owner reviewed this design at 62143c5 and approved 9c's design:
+the read-back's deadline, its recovery and its test, and the
+re-measured batch. 9c still measures its own code. One clarification
+was asked for 9b.
+
+1. **9b, a fallback's proof after a second change.** Agreed. Both
+   kinds of fallback are proved by Inequality 1 on the previous SPF's
+   database, and RFC 5286 section 3.1 guarantees it only "after a link
+   failure". An unrelated change can move the fallback neighbor's path
+   through S while the neighbor stays up. "How the hold ends" now keeps
+   the proof only while every change since that SPF run removes links
+   at S, which keeps Inequality 1 true, as shown there. Anything else
+   voids it: with its repair gone, the route is withdrawn until a fresh
+   SPF run. A regression is added: the fallback stays up, its path
+   changes.
+
+One point beyond the review: the same argument reaches the repair
+itself, which `ti-lfa-held-backups.md` already keeps until the next SPF
+run. The hold does not change that. Question 9 asks whether it should.
