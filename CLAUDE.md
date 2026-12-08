@@ -552,10 +552,11 @@ through RFC 8405's long delay. And on BFD Down or the dead interval it
 takes the repair at once, IP and label routes
 (`docs/design/ti-lfa-repair-on-detection.md`). Steps 7 to 9 are
 next, each its own pull request: inter-area and external routes (designed
-in `docs/design/ti-lfa-inter-area.md`, approved; 7a, the computation, built
-(#110); 7b, the namespace lab in two areas, in its pull request), per algorithm, holding the alternate. It ports isisd's graph and computation, reads
-OSPF's areas, network vertices and extended link Adj-SIDs, and installs
-IP backups in the kernel as isisd does. It holds flex-algo's step 10,
+in `docs/design/ti-lfa-inter-area.md`, approved; 7a, the computation,
+built (#110); 7b, the namespace lab in two areas, built (#113)), per
+algorithm, holding the alternate. It ports isisd's graph and
+computation, reads OSPF's areas, network vertices and extended link
+Adj-SIDs, and installs IP backups in the kernel as isisd does. It holds flex-algo's step 10,
 TI-LFA per algorithm. FRR 10.7.1's ospfd, measured there, gives repair
 stacks that do not forward and crashes as a PLR on a broadcast link.
 FRR 10.5.1's, measured in 5b, gives such stacks too, and aborts on five
