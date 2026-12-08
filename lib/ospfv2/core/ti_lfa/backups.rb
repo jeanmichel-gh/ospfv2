@@ -322,7 +322,8 @@ module OSPFv2
           aid = route.area
           n = @algorithm
           gone = Unprotected.new(:constraints_changed, b.repair.failure)
-          now = @i.flex_now(aid, n)
+          # N as it is now, read once per computation, not once per route.
+          now = (@now_flex ||= {}).fetch([aid, n]) { @now_flex[[aid, n]] = @i.flex_now(aid, n) }
           return gone unless now && b.fad == [now[:winner], now[:fad]]
 
           graph = (@now_graphs ||= {})[[aid, n]] ||= Graph.from_instance(@i, aid, algorithm: n, calculation: now[:algorithm])
@@ -791,7 +792,10 @@ module OSPFv2
               elsif b.is_a?(Backup) && !failed?(b.interface, b.gateway)
                 @flex_repairs[[n, route.dest_s]] = Taken.new(route, b)
                 gone.map { [_1.interface, _1.gateway, n] }.uniq.each { @repaired_through[_1] += 1 } if label
-              elsif label
+              elsif label && b.is_a?(Unprotected) && b.reason == :constraints_changed
+                # Rule 5 dropped the repair this route was taking: withdrawn
+                # until SPF (docs/design/ti-lfa-flex-algo.md). A route that
+                # never had one keeps SPF's last route, as algorithm 0's.
                 @withdrawn << label
               end
             end

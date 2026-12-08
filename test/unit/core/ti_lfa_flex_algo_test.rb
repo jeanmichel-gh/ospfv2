@@ -308,6 +308,70 @@ class TestCoreTiLfaFlexAlgo < Test::Unit::TestCase
     assert @lab.run_until(40) { !@s.spf.pending? && @kernel.labels[@in] }
   end
 
+  # Rule 5 reads N as it is now once per computation, not once per held
+  # route: each read is a selection and an SPF run on the loop.
+  def test_rule_5_reads_n_once_per_computation
+    held_repair
+    held = @s.ti_lfa_backups.flex.values.count { _1.is_a?(TiLfa::Backups::Backup) && _1.held }
+    assert_operator held, :>=, 2, 'several held backups of 128'
+    calls = 0
+    @s.singleton_class.prepend(Module.new do
+      define_method(:flex_now) do |*args|
+        calls += 1
+        super(*args)
+      end
+    end)
+    @s.compute_labels
+    assert @s.spf.pending?
+    assert_equal 1, calls, 'once for [area 0, 128]'
+  end
+
+  # A route of 128 that never had a backup keeps SPF's last route when
+  # its next hop fails, as algorithm 0's does. Only a repair that rule 5
+  # dropped withdraws its label route. In ti_lfa_fa_no_sid, 128 has no
+  # repair for D: no_sid. F leaves Full but stays known, so the label
+  # table keeps the route out to F.
+  def test_an_unprotected_route_is_not_withdrawn
+    lab(Fault.flex_algo_topology(:ti_lfa_fa_no_sid), fib: true, spf: HELD)
+    assert @lab.run_until(120) { !@s.spf.pending? }
+    dest = "#{rid('D')}/32"
+    in_label = @s.sr_labels.flex_sids[[K, dest]][:in_label]
+    assert_equal :no_sid, @s.ti_lfa_backups.flex[[K, dest]].reason
+    @hubs[0].drop_if { true }
+    @s.interfaces['eth0'].neighbors.each_value.first.one_way_received
+    @lab.advance(1)
+    assert @s.sr_labels.entries.key?(in_label), "SPF's last route, out to F"
+    assert @s.spf.pending?
+    assert_empty @s.ti_lfa_backups.withdrawn
+    assert @kernel.labels[in_label], "SPF's last route, until SPF moves it"
+  end
+
+  # Algorithm 128's repair first shows in a later computation than
+  # algorithm 0's: its event is still sent, once.
+  def test_a_later_repair_of_128_is_told
+    lab(Fault.flex_algo_topology(:ti_lfa_fa_constraint), fib: true)
+    first = true
+    @s.singleton_class.prepend(Module.new do
+      define_method(:announce_repairs) do |was|
+        if first && !failed_adjacencies.empty?
+          first = false
+          @ti_lfa_backups.define_singleton_method(:flex_repairs) { {} }
+        end
+        super(was)
+      end
+    end)
+    @hubs[0].drop_if { true }
+    @s.interfaces['eth0'].neighbors.each_value.first.kill(Bfd::EVENT)
+    @s.compute_labels
+    refute first, 'the first computation saw no repair of 128'
+    tell = -> { @s.events.select { _1.kind == :ti_lfa && _1.data.dig(:repair, :algorithm) == K && !_1.data.dig(:repair, :ended) } }
+    assert_empty tell.call
+    assert_equal 1, @s.events.count { _1.kind == :ti_lfa && _1.data.dig(:repair, :algorithm)&.zero? && !_1.data.dig(:repair, :ended) }
+    @s.compute_labels
+    @s.compute_labels
+    assert_equal [2], tell.call.map { _1.data.dig(:repair, :routes) }, "told once, F's and D's label routes"
+  end
+
   def backup_view(label)
     b = @s.ti_lfa_backups.labels[label]
     d = Daemon::Views.allocate.send(:backup_fields, @s, b)

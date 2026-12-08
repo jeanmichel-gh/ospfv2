@@ -418,16 +418,26 @@ module OSPFv2
         flex_was = @ti_lfa_flex_was || {}
         @ti_lfa_flex_was = flex_now
         @failed_adjacencies.each do |(ifname, addr), f|
-          next if f[:told] || !@ti_lfa&.dig(:interfaces)&.key?(ifname) || !@ti_lfa_backups
-          f[:told] = true
-          n = @ti_lfa_backups.repaired_through(ifname, addr)
-          log(:info, @interfaces[ifname], "TI-LFA: repairing #{n} route#{n == 1 ? '' : 's'} after #{f[:reason]} of " \
-                                          "#{Addr.to_s(f[:router_id])} on #{ifname} (RFC 5286 section 4)",
-              kind: :ti_lfa, repair: { interface: ifname, neighbor: Addr.to_s(f[:router_id]), reason: f[:reason], routes: n,
-                                       algorithm: 0 })
+          next if !@ti_lfa&.dig(:interfaces)&.key?(ifname) || !@ti_lfa_backups
+
+          unless f[:told]
+            f[:told] = true
+            n = @ti_lfa_backups.repaired_through(ifname, addr)
+            log(:info, @interfaces[ifname], "TI-LFA: repairing #{n} route#{n == 1 ? '' : 's'} after #{f[:reason]} of " \
+                                            "#{Addr.to_s(f[:router_id])} on #{ifname} (RFC 5286 section 4)",
+                kind: :ti_lfa, repair: { interface: ifname, neighbor: Addr.to_s(f[:router_id]), reason: f[:reason], routes: n,
+                                         algorithm: 0 })
+          end
+          # Each algorithm told once per failure, when it first repairs:
+          # that may be a later computation than algorithm 0's.
+          told = (f[:told_algorithms] ||= [])
           flex_now.each_key.sort.each do |k|
+            next if told.include?(k)
+
             m = @ti_lfa_backups.repaired_through(ifname, addr, k)
             next if m.zero?
+
+            told << k
             log(:info, @interfaces[ifname], "TI-LFA: algorithm #{k}: repairing #{m} label route#{m == 1 ? '' : 's'} after " \
                                             "#{f[:reason]} of #{Addr.to_s(f[:router_id])} on #{ifname} (RFC 9855 section 8)",
                 kind: :ti_lfa, repair: { interface: ifname, neighbor: Addr.to_s(f[:router_id]), reason: f[:reason], routes: m,
