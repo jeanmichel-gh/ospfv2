@@ -3,7 +3,7 @@
 Status: approved by the owner, 2026-12-07, with the recommended answer
 to each open question. Step 7 of `docs/design/ti-lfa.md`. 7a built
 (#110), 7b built (#113). 7c: the owner said start it, 2026-12-08,
-which answers open question 3; its design, below, waits for approval.
+which answers open question 3 (#117); built in its pull request.
 
 ## What step 7 is
 
@@ -262,6 +262,21 @@ steps 4a and 4b did.
     failed both.
 - **7c.** `ospf-tilfa` gains a second area, and its gate cases. Below,
   "7c: a second area in ospf-tilfa".
+
+  As built:
+  - The shape and the rows are as designed. The gate has 77 checks,
+    up from 68.
+  - `ti_lfa_repairs.rb` prints a route that is not intra-area with its
+    path type, `inter`, `ext1` or `ext2`, and its exit last:
+    `10.255.0.10 inter via f1 ...: ..., node r3@r4, node t1@r3; exit r3`.
+  - The capture's filter is `icmp or mpls`. In a BPF filter, `mpls`
+    moves the offsets of what follows into the MPLS payload, so `mpls or
+    icmp` never matched the external's plain IP packets. The first runs
+    failed on it; by hand, r3 sent them to s1 as IP.
+  - r3 gets the external's packets as IP: r4 pops r3's Node-SID (PHP).
+    t1's arrive with 23010 alone, and leave with 30010.
+  - Measured on ospflab, 2026-12-08, on the image of `0fb3901`: 77 of
+    77 checks. The kernel alone lost 1 of 800; BFD 72.
 
 ## 7c: a second area in ospf-tilfa
 
