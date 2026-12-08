@@ -1206,6 +1206,8 @@ Later, each after the lab, each its own pull request:
    the packets at the PLR (#113). 7c built: a second area in the lab
    `ospf-tilfa`, and its gate's cases (#120).
 8. **Per algorithm**, flex-algo's step 10, after flex-algo's step 5.
+   Its design: `docs/design/ti-lfa-flex-algo.md` (#122), approved
+   2026-12-08.
 9. **Holding the alternate** (RFC 5286 section 4.1, RFC 8333's local
    convergence delay), if a lab shows a micro-loop, as isis #177's did.
    The batched label swap and nexthop objects belong here, as isis

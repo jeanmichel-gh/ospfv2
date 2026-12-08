@@ -527,7 +527,7 @@ The build follows `docs/design/flex-algo.md`, "Pull requests".
 | 2 | Link attributes, origination and reading: the interface leaves and `admin-groups`, `LinkAttributes`, `show.topology`, the ASLA findings and fault entries | Done, #88 |
 | 3 | FAD and FAPM, codec: RI TLV 16 and its sub-TLVs, the FAPM, the detail, the dissector's keys, the FAD and FAPM findings and fault entries; `fad_unsupported` moves to step 4 | Done, #98 |
 | 4 | Selection and participation: the statements (Junos's hierarchy), `core/flex_algo.rb`, SR-Algorithm and Prefix-SIDs per algorithm, `show.flex_algo` without routes, the `flex_algo` event, ospf-cli | Done, #101 |
-| 5 | Calculation and labels: `Spf.flex`, the label table per algorithm, `routes` and `pruned`, `algorithm` in `show.labels`, the fifteen topologies (`fault/flex_algo.rb`) and the property | In its pull request |
+| 5 | Calculation and labels: `Spf.flex`, the label table per algorithm, `routes` and `pruned`, `algorithm` in `show.labels`, the fifteen topologies (`fault/flex_algo.rb`) and the property | Done, #103 |
 | 6 to 8 | The simulator, FRR, the lab | Not started |
 
 ### TI-LFA in ospfd, P3 for OSPF
