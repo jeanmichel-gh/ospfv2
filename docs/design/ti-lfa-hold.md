@@ -1,8 +1,8 @@
 # TI-LFA step 9: holding the repair, and label routes in the kernel
 
-Status: 9a and 9c approved by the owner, 2026-12-08. 9b waits for the
-owner's approval of this revision, after the owner's third review of
-2026-12-08 (the last section). No code for 9b until then. The owner
+Status: approved by the owner, 2026-12-08: 9a, 9b and 9c, and the nine
+open questions as recommended, after the owner's third review (the
+last section). The owner
 said "both" on 2026-12-08: holding the alternate, and a label route's
 backup in the kernel. Step 9 of
 `docs/design/ti-lfa.md`.
