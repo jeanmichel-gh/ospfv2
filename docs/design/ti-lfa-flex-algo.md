@@ -4,7 +4,7 @@ Status: approved by the owner, 2026-12-08, with the recommended answer
 to each open question. Step 8 of
 `docs/design/ti-lfa.md`, and step 10 of `docs/design/flex-algo.md`. The
 owner said "Start TI-LFA step 8" on 2026-12-08. 8a is built (#125),
-and 8b (the owner: "Start TI-LFA 8b", 2026-12-08); "As built", below,
+and 8b (#127; the owner: "Start TI-LFA 8b", 2026-12-08); "As built", below,
 says where each differs from this text.
 
 ## What step 8 is
@@ -369,7 +369,7 @@ FRR's work in three places. For step 8:
 - **Rule 5 reads N as it is now,** from the LSDB, apart from the last
   SPF run's snapshot, once per computation.
 
-## As built, 8b
+## As built, 8b (#127)
 
 - **The catalog in namespaces** is `test/integration/ti_lfa_flex_algo_test.rb`
   on `test/support/ti_lfa_flex_lab.rb`, the core at every system. S's
