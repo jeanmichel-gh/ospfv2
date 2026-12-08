@@ -181,15 +181,19 @@ type5_kept_type4_gone() {
 # say it is listening within 10 s: a capture that missed the probes would
 # look like a forwarding failure. icmp comes first in the filter: in a
 # BPF filter, mpls moves the offsets of what follows into the MPLS
-# payload, so "mpls or icmp" never matches a plain IP packet.
+# payload, so "mpls or icmp" never matches a plain IP packet. Only this
+# capture is stopped: its PID, timeout's, which passes the signal on to
+# tcpdump, is kept in r3 and signalled, so another tcpdump there runs on.
 exit_capture() {
   local f="$BASE/exit.txt" e="$BASE/exit.err" p end=$((SECONDS + 10))
+  local pidfile="/tmp/ti_lfa_exit_capture.$$.pid"
   : > "$e"
-  docker exec "clab-$NAME-r3" timeout 30 tcpdump -nn -l -i eth3 'icmp or mpls' > "$f" 2> "$e" &
+  docker exec "clab-$NAME-r3" sh -c 'echo $$ > "$1"; exec timeout 30 tcpdump -nn -l -i eth3 "icmp or mpls"' _ "$pidfile" \
+    > "$f" 2> "$e" &
   p=$!
   until grep 'listening on eth3' "$e" >/dev/null 2>&1; do
     if ((SECONDS >= end)) || ! kill -0 "$p" 2>/dev/null; then
-      docker exec "clab-$NAME-r3" sh -c 'kill $(pidof tcpdump)' 2>/dev/null
+      docker exec "clab-$NAME-r3" sh -c 'kill "$(cat "$1")"' _ "$pidfile" 2>/dev/null
       wait "$p"
       echo "tcpdump on r3's eth3 not listening within 10 s; its stderr:"
       cat "$e"
@@ -200,7 +204,7 @@ exit_capture() {
   sudo nsenter -t "$(pid r1)" -n ping -q -i 0.2 -c 5 -W 1 -I 10.255.0.1 10.255.0.10 >/dev/null 2>&1
   sudo nsenter -t "$(pid r1)" -n ping -q -i 0.2 -c 5 -W 1 -I 10.255.0.1 172.16.10.1 >/dev/null 2>&1
   sleep 0.5
-  docker exec "clab-$NAME-r3" sh -c 'kill -INT $(pidof tcpdump)'
+  docker exec "clab-$NAME-r3" sh -c 'kill -INT "$(cat "$1")"; rm -f "$1"' _ "$pidfile"
   wait "$p"
   cat "$f"
   sed 's/^/tcpdump: /' "$e"
