@@ -15,7 +15,7 @@ require 'rbconfig'
 class TestCiTiLfa < Test::Unit::TestCase
   ROOT = File.expand_path('../..', __dir__)
   FILES = %w[test/integration/frr_ti_lfa_test.rb test/integration/frr_ti_lfa_areas_test.rb
-             test/integration/kernel_ti_lfa_test.rb].freeze
+             test/integration/kernel_ti_lfa_test.rb test/integration/ti_lfa_flex_algo_test.rb].freeze
   JOBS = %w[interop-ti-lfa interop-ti-lfa-weekly].freeze
 
   # The docker job's image copies the tree without .github/, and runs

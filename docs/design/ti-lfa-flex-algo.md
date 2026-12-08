@@ -3,8 +3,9 @@
 Status: approved by the owner, 2026-12-08, with the recommended answer
 to each open question. Step 8 of
 `docs/design/ti-lfa.md`, and step 10 of `docs/design/flex-algo.md`. The
-owner said "Start TI-LFA step 8" on 2026-12-08. 8a is built (#125);
-"As built", below, says where it differs from this text.
+owner said "Start TI-LFA step 8" on 2026-12-08. 8a is built (#125),
+and 8b (the owner: "Start TI-LFA 8b", 2026-12-08); "As built", below,
+says where each differs from this text.
 
 ## What step 8 is
 
@@ -367,6 +368,34 @@ FRR's work in three places. For step 8:
   algorithm 0's.
 - **Rule 5 reads N as it is now,** from the LSDB, apart from the last
   SPF run's snapshot, once per computation.
+
+## As built, 8b
+
+- **The catalog in namespaces** is `test/integration/ti_lfa_flex_algo_test.rb`
+  on `test/support/ti_lfa_flex_lab.rb`, the core at every system. S's
+  backups of D's label routes, for 128 and for algorithm 0, are read
+  from S's state, as S computed them from the LSAs flooded to it. A
+  label route's backup is not in the kernel before a failure, so
+  "read, not computed" means S's own computation, not the unit tests'.
+- **The core runner hears carrier loss.** The design held SPF and let
+  "detection and the FIB still run", but the core runner had no link
+  watch: a lost carrier waited for the dead interval. It now takes
+  ospfd's `LinkWatch` (`"link_watch": true`) and takes an interface
+  out when its carrier goes (RFC 2328 section 9.2). Holding SPF is the
+  runner's `spf` option, which it already had.
+- **The packet test** runs on `ti_lfa_fa_constraint`. Every system's
+  kernel forwards labels, not only S's, so the echo goes the whole way;
+  and reverse path filtering is off, since nothing routes back to H.
+  S's label route for D's 128 SID becomes `as to 21103 via B`; five
+  echoes reach D (`Icmp: InEchos`), each seen at B with `[21103]`; and
+  S's SPF has not run.
+- **Sabotages.** Without the link watch, S's label route still points
+  out the dead link and the test fails; so it does with the flex repair
+  never taken, and the catalog with the links' attributes left out.
+- **Time.** The seven entries and the packet test took 182 s on
+  ospflab, 2026-12-08; the packet test alone 69 s, most of it S's held
+  SPF converging at the start. They run in `interop-ti-lfa`'s `flex`
+  part.
 
 ## Open questions for the owner
 

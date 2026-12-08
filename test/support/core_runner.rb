@@ -40,6 +40,21 @@
 # sysctls are the caller's: net.mpls.platform_labels, MPLS input,
 # ignore_routes_with_linkdown (Daemon::System#mpls and #ti_lfa).
 #
+# "segment_routing" may hold "flex_algo": {"128": {"participate": true,
+# "definition": {...}, "index": 103}} and "link_attributes": {"toB":
+# {"affinity": [1], "delay": 1000}}, as Instance#segment_routing= takes
+# them (docs/design/flex-algo.md). STATE's flex gives, per algorithm, its
+# routes, the in-label of each prefix's SID for it, and each label
+# route's backup, in ti_lfa's shape (docs/design/ti-lfa-flex-algo.md).
+#
+# "spf": {"initial": 30, "short": 30, "long": 30} sets RFC 8405's delays.
+# Held long, it is the option a test uses to tell a repair taken at
+# detection from SPF's convergence (ti-lfa-flex-algo.md, step 8b).
+#
+# "link_watch": true takes an interface out when its link loses carrier,
+# heard from the kernel at once, as ospfd's Daemon does (LinkWatch;
+# RFC 2328 section 9.2, InterfaceDown), not after the dead interval.
+#
 # STATE holds neighbors, virtual links and whether each is full, LSDB keys, packet counters, the routing table,
 # and every LSA in hex (lsas: {area: [hex]}, externals: [hex]) so a test
 # can rerun SPF on the same database from another router's point of view.
@@ -50,6 +65,7 @@ require 'json'
 require 'ospfv2/core'
 require 'ospfv2/fib'
 require 'ospfv2/fib/netlink'
+require 'ospfv2/daemon/link_watch'
 
 config = JSON.parse(File.read(ARGV.fetch(0)), symbolize_names: true)
 state_file = ARGV.fetch(1)
@@ -99,7 +115,12 @@ loop_.call { router.sr_capabilities = config[:sr] } if config[:sr]
 # "segment_routing": {"srgb": [16000, 8000], "srlb": [15000, 1000], "index": 1}
 # turns SR on, as source-packet-routing does; "passive": ["lo", "1.1.1.1/32"]
 # adds the loopback that holds the Node-SID.
-loop_.call { router.segment_routing = config[:segment_routing] } if config[:segment_routing]
+if (sr = config[:segment_routing])
+  sr = sr.dup
+  sr[:flex_algo] = sr[:flex_algo].to_h { |k, v| [k.to_s.to_i, v] } if sr[:flex_algo]
+  sr[:link_attributes] = sr[:link_attributes].to_h { |k, v| [k.to_s, v] } if sr[:link_attributes]
+  loop_.call { router.segment_routing = sr }
+end
 loop_.call { router.start }
 if config[:ti_lfa]
   t = config[:ti_lfa]
@@ -126,6 +147,30 @@ if config[:fib]
   loop_.call do
     fib.backups_on = true if config[:ti_lfa]
     fib.attach(router)
+  end
+end
+
+watch = nil
+if config[:link_watch]
+  carrier = ->(name) { File.read("/sys/class/net/#{name}/carrier").strip == '1' rescue false } # rubocop:disable Style/RescueModifier
+  watch = OSPFv2::Daemon::LinkWatch.new do
+    loop_.post do
+      router.interfaces.each_value.reject(&:passive?).map(&:name).each do |name|
+        router.remove_interface(name) unless carrier.call(name)
+      end
+    end
+  end.start
+end
+
+# A backup in ti_lfa's shape.
+def backup_view(b)
+  case b
+  when OSPFv2::Core::TiLfa::Backups::Backup
+    { interface: b.interface, gateway: OSPFv2::Core::Addr.to_s(b.gateway), labels: b.labels,
+      case: b.repair.case.to_s, fallback: b.fallback ? true : nil,
+      exit: b.exit && OSPFv2::Core::Addr.to_s(b.exit[1]) }.compact
+  when OSPFv2::Core::TiLfa::Backups::Ecmp then { ecmp: true }
+  else { unprotected: b.reason.to_s }
   end
 end
 
@@ -162,16 +207,18 @@ until stop
       extended_prefixes: router.opaque? ? router.extended_prefixes(0) : {},
       extended_links: router.opaque? ? router.extended_links(0) : {},
       labels: (router.sr_labels&.entries || {}).values.map { |e| { label: e.label, op: e.op, kind: e.kind, fec: e.fec, next_hops: e.next_hops } },
-      ti_lfa: (router.ti_lfa_backups&.routes || {}).to_h do |prefix, b|
-        v = case b
-            when OSPFv2::Core::TiLfa::Backups::Backup
-              { interface: b.interface, gateway: OSPFv2::Core::Addr.to_s(b.gateway), labels: b.labels,
-                case: b.repair.case.to_s, fallback: b.fallback ? true : nil,
-                exit: b.exit && OSPFv2::Core::Addr.to_s(b.exit[1]) }.compact
-            when OSPFv2::Core::TiLfa::Backups::Ecmp then { ecmp: true }
-            else { unprotected: b.reason.to_s }
-            end
-        [prefix.to_s, v]
+      ti_lfa: (router.ti_lfa_backups&.routes || {}).to_h { |prefix, b| [prefix.to_s, backup_view(b)] },
+      # Each Adj-SID: [interface, the neighbor's router ID, label].
+      adj_labels: router.adj_labels.map { |(ifname, rid), label| [ifname, OSPFv2::Core::Addr.to_s(rid), label] },
+      flex: (router.flex_trees || {}).group_by { |(_, n), _| n }.to_h do |n, trees|
+        sids = (router.sr_labels&.flex_sids || {}).select { |(m, _), _| m == n }
+        [n.to_s, {
+          routes: trees.flat_map { |_, t| t.routes.values }.to_h do |r|
+            [r.dest_s, r.next_hops.map { |h| [h.interface, h.gateway && OSPFv2::Core::Addr.to_s(h.gateway)] }]
+          end,
+          in_labels: sids.to_h { |(_, dest), v| [dest, v[:in_label]] },
+          ti_lfa: (router.ti_lfa_backups&.flex || {}).select { |(m, _), _| m == n }.to_h { |(_, dest), b| [dest, backup_view(b)] }
+        }]
       end
     }
   end
@@ -180,6 +227,7 @@ until stop
   File.rename(tmp, state_file)
   10.times { sleep 0.1 unless stop }
 end
+watch&.stop
 loop_.call do
   router.stop
   fib&.detach
