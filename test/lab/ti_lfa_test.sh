@@ -165,20 +165,45 @@ type4_and_type5() {
                   _1.dig("detail", "forwarding") == "0.0.0.0" }
     exit(t4 && t5 ? 0 : 1)'
 }
+# t1's type 5 still at r1, live, while r3's type 4 for t1 is gone or at
+# MaxAge: r1 loses the external because it no longer reaches the ASBR
+# (RFC 2328 16.4 (3)), not because the type 5 went.
+type5_kept_type4_gone() {
+  api r1 show.database | ruby -rjson -e '
+    l = JSON.parse($stdin.read)
+    t4 = l.any? { _1["type"] == 4 && _1["ls_id"] == "10.255.0.10" && _1["advr"] == "10.255.0.3" && _1["age"] < 3600 }
+    t5 = l.any? { _1["type"] == 5 && _1["ls_id"] == "172.16.10.0" && _1["advr"] == "10.255.0.10" && _1["age"] < 3600 }
+    exit(!t4 && t5 ? 0 : 1)'
+}
 # What leaves r3 for s1 while r1's ospfd is stopped and its eth1 down:
 # pings from r1's loopback to t1 and to t1's external, captured on r3's
-# eth3. Prints tcpdump's lines. icmp comes first in the filter: in a BPF
-# filter, mpls moves the offsets of what follows into the MPLS payload,
-# so "mpls or icmp" never matches a plain IP packet.
+# eth3. Prints tcpdump's lines, or fails with its stderr when it does not
+# say it is listening within 10 s: a capture that missed the probes would
+# look like a forwarding failure. icmp comes first in the filter: in a
+# BPF filter, mpls moves the offsets of what follows into the MPLS
+# payload, so "mpls or icmp" never matches a plain IP packet.
 exit_capture() {
-  local f="$BASE/exit.txt" p
-  docker exec "clab-$NAME-r3" timeout 8 tcpdump -nn -l -i eth3 'icmp or mpls' > "$f" 2>/dev/null &
+  local f="$BASE/exit.txt" e="$BASE/exit.err" p end=$((SECONDS + 10))
+  : > "$e"
+  docker exec "clab-$NAME-r3" timeout 30 tcpdump -nn -l -i eth3 'icmp or mpls' > "$f" 2> "$e" &
   p=$!
-  sleep 1
+  until grep 'listening on eth3' "$e" >/dev/null 2>&1; do
+    if ((SECONDS >= end)) || ! kill -0 "$p" 2>/dev/null; then
+      docker exec "clab-$NAME-r3" sh -c 'kill $(pidof tcpdump)' 2>/dev/null
+      wait "$p"
+      echo "tcpdump on r3's eth3 not listening within 10 s; its stderr:"
+      cat "$e"
+      return 1
+    fi
+    sleep 0.2
+  done
   sudo nsenter -t "$(pid r1)" -n ping -q -i 0.2 -c 5 -W 1 -I 10.255.0.1 10.255.0.10 >/dev/null 2>&1
   sudo nsenter -t "$(pid r1)" -n ping -q -i 0.2 -c 5 -W 1 -I 10.255.0.1 172.16.10.1 >/dev/null 2>&1
-  wait $p
+  sleep 0.5
+  docker exec "clab-$NAME-r3" sh -c 'kill -INT $(pidof tcpdump)'
+  wait "$p"
   cat "$f"
+  sed 's/^/tcpdump: /' "$e"
 }
 pid() { docker inspect -f '{{.State.Pid}}' "clab-$NAME-$1"; }
 # Echo requests r3 has taken in, from its kernel's counters (Icmp:
@@ -301,9 +326,11 @@ n=$(lost "sudo kill -STOP $(pid r1); docker exec clab-$NAME-sw ip link set eth1 
 # still 30000 (srgb_change comes later). A capture can drop packets, so
 # one of each is enough.
 out=$(exit_capture)
+ready=$?
 sudo kill -CONT "$(pid r1)"
 held "on the backup through f1" "$n" "${MAX_KERNEL_LOSS:-20}"
-echo "$out" | sed 's/^/       /' | head -6
+((ready == 0)) || fail "$out"
+echo "$out" | sed 's/^/       /'
 check "r3 sends t1's packets to s1 with 30010, t1's SID in s1's SRGB" \
   sh -c "echo \"\$1\" | grep 'label 30010.*> 10.255.0.10: ICMP echo request' >/dev/null" _ "$out"
 check "r3 sends the external's packets to s1 as IP" \
@@ -364,6 +391,7 @@ wait_for 30 "r1 has no route to t1" no_route r1 10.255.0.10
 # r3 no longer reaches the ASBR, so it withdraws its type 4 (RFC 2328
 # 12.4.3), and r1 loses the external with it.
 wait_for 30 "r1 has no route to t1's external" no_route r1 172.16.10.0/24
+wait_for 10 "r1 still has t1's type 5, and r3's type 4 for t1 is gone or at MaxAge" type5_kept_type4_gone
 sim POST /api/behave/stop >/dev/null
 wait_for 30 "stopped: r3 has t1 again" route_has r3 10.255.0.10 "30010 via 10.0.39.2"
 wait_for 30 "stopped: r1 has t1's backup again" repair_is r1 10.255.0.10 "inter via f1 node p_and_q_apart: adj f1-r6, adj r6-r5, adj r5-r4, node r3@r4, node t1@r3; exit r3"
