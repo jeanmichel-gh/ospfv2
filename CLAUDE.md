@@ -303,7 +303,11 @@ The FRR tests need root, iproute2 and FRR, and run only with
 of them omitted, on the same day. The lab scripts replace a lab you
 are running; start yours again afterwards. CI runs every tier, in
 `.github/workflows/ci.yml`; a draft pull request runs the unit tests
-only, and the rest once it is marked ready.
+only, and the rest once it is marked ready. TI-LFA's tests on real routers
+run in `interop-ti-lfa`, four runners side by side (each file's
+`test_core_` half and FRR's half), since in `interop-frr` they took 15
+of its 20 min (2026-12-08); `test/unit/ci_ti_lfa_test.rb` holds the
+parts so that every test runs in one.
 
 **AppArmor confines FRR's ospfd on newer Ubuntu.** Ubuntu's `apparmor`
 package ships `/etc/apparmor.d/ospfd` (26.04 does, 24.04 does not). It
@@ -313,7 +317,7 @@ with `Can't create pid lock file ... (Permission denied)` and every FRR
 test fails; zebra has no profile, so zebra starts and ospfd does not.
 `FrrLab.start_daemon` puts the daemon's output and the profile in its
 error. CI's `ubuntu-latest` became 26.04 between 6 and 9 November 2026,
-so the `interop-frr` job unloads the profile before the tests; the
+so the `interop-frr` and `interop-ti-lfa` jobs unload the profile before the tests; the
 runner is thrown away after the job. isis does the same for isisd. On a
 machine of yours:
 
