@@ -21,6 +21,9 @@
 #
 #   test/lab/ti_lfa_test.sh        from the ospfv2 folder
 set -uo pipefail
+# A check greps a pipe without -q: grep -q stops at its match, the writer
+# can then fail on the closed pipe, and pipefail fails the check though
+# the line was there.
 cd "$(dirname "$0")/../.."
 
 BASE="${TI_LFA_TEST_DIR:-$(mktemp -d)}"
@@ -85,7 +88,7 @@ api() {
 commit() {
   local node="$1"; shift
   api "$node" config.load "$(ruby -rjson -e 'puts JSON.generate(lines: ARGV)' "$@")" >/dev/null
-  api "$node" config.commit '{}' | grep -q '"ok":true'
+  api "$node" config.commit '{}' | grep '"ok":true' >/dev/null
 }
 # The simulator's HTTP API, from inside s1.
 sim() {
@@ -142,10 +145,10 @@ fib_installed() {
     backups = rows.count { _1["metric"] == 120 }
     exit(rows.all? { _1["state"] == "installed" } && backups >= ARGV[0].to_i ? 0 : 1)' "$1"
 }
-spf_quiet() { api r1 show.spf | grep -q '"state":"quiet"'; }
+spf_quiet() { api r1 show.spf | grep '"state":"quiet"' >/dev/null; }
 spf_state() { api r1 show.spf | ruby -rjson -e 'puts JSON.parse($stdin.read)["state"]'; }
 kernel_has_backup() { [ "$(docker exec "clab-$NAME-r1" ip route show 10.255.0.3 | grep -c 'metric 120')" = 1 ]; }
-route_has() { docker exec "clab-$NAME-$1" ip route show "$2" | grep -q "$3"; }
+route_has() { docker exec "clab-$NAME-$1" ip route show "$2" | grep "$3" >/dev/null; }
 no_route() { [ -z "$(docker exec "clab-$NAME-$1" ip route show "$2")" ]; }
 pid() { docker inspect -f '{{.State.Pid}}' "clab-$NAME-$1"; }
 # Echo requests r3 has taken in, from its kernel's counters (Icmp:
@@ -166,10 +169,10 @@ lost() {
   echo $((800 - (b - a)))
 }
 # A behaviour started on s1, by its JSON.
-behave() { sim POST /api/behave "$1" | grep -q '"behaviour":'; }
+behave() { sim POST /api/behave "$1" | grep '"behaviour":' >/dev/null; }
 no_behaviour() { [ "$(sim GET /api/faults | ruby -rjson -e 'p JSON.parse($stdin.read)["behaviour"]')" = nil ]; }
 # r1's log, in the last 30 s, says it dropped r2 on BFD.
-bfd_dropped() { docker logs --since 30s "clab-$NAME-r1" 2>&1 | grep -q '10.255.0.2@10.0.126.2: full -> down (BFD down)'; }
+bfd_dropped() { docker logs --since 30s "clab-$NAME-r1" 2>&1 | grep '10.255.0.2@10.0.126.2: full -> down (BFD down)' >/dev/null; }
 # Port +port+ of N's bridge back, and r1 as it was.
 restore() {
   docker exec "clab-$NAME-sw" ip link set "$1" master br0 2>/dev/null
