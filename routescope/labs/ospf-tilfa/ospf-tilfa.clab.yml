@@ -1,10 +1,12 @@
 # ospfv2's lab for testing TI-LFA (RFC 9855; docs/design/ti-lfa.md, "The
 # lab"): six ospfd routers and one FRR in a ring with a chord from r2 to
 # r5, the link from r1 to r2 a broadcast network with r6 on it too, and
-# the simulator, s1, behind r3. isis's isis4r-tilfa is the model.
+# the simulator, s1, behind r3 in area 0.0.0.1, r3 its border router.
+# isis's isis4r-tilfa is the model.
 #
-#   r1 ---------- N ---------- r2 ---- r3 ---- s1 -- t1 (simulated)
-#   |             |            |   10  |   10
+#                                          |   area 0.0.0.1
+#   r1 ---------- N ---------- r2 ---- r3 --+- s1 -- t1 (simulated, ASBR)
+#   |             |            |   10  |   10         172.16.10.0/24
 # 10|             |          10|     10|
 #   |             |            |       |
 #   f1 --- 30 --- r6 -- 1000 - r5 ---- r4
@@ -16,6 +18,10 @@
 #   r1  21000   r2  22000   r3  23000   r4  24000   SRGB start; Node-SID
 #   r5  25000   r6  26000   f1  16000 (FRR)         index N on 10.255.0.N
 #   t1  30000, index 10, simulated by s1 (10.255.0.9, no SID)
+#
+# Every link in area 0 but r3-s1, in area 0.0.0.1, a normal area. t1 is
+# an ASBR with 172.16.10.0/24, type 2: r1 and r6 repair it, and t1, toward
+# r3, their exit (docs/design/ti-lfa-inter-area.md, 7c).
 #
 # Point-to-point links 10.0.AB.0/30 between rA and rB, the lower at .1,
 # f1 as 7 at .2, s1 as 9 at .2; on N, rN at .N.

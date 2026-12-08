@@ -7,9 +7,14 @@
 #
 # TABLES: { "routes": the PLR's show.routes, "adj": { router ID =>
 # { label => neighbor's router ID } }, every router's Adj-SIDs }. Prints
-# one line per loopback the PLR has a backup for:
+# one line per loopback the PLR has a backup for, and per external:
 #
 #   10.255.0.3 via f1 node p_and_q_apart: adj f1-r6, adj r6-r5, adj r5-r4, node r3@r4
+#   10.255.0.10 inter via f1 node p_and_q_apart: ..., node r3@r4, node t1@r3; exit r3
+#
+# An intra-area route's line is as it was. Another route's starts with
+# its path type, inter, ext1 or ext2, and ends with its repair's exit
+# (docs/design/ti-lfa-inter-area.md, 7c). A loopback stays without /32.
 #
 # A label is read where it arrives: one of that router's Adj-SIDs is
 # "adj X-Y", and the packet goes on at Y; a label in its SRGB is "node
@@ -50,7 +55,8 @@ end
 tables = JSON.parse(File.read(ARGV.fetch(0)))
 adj = tables['adj'].to_h { |rid, t| [name(rid), t.to_h { |l, n| [Integer(l), name(n)] }] }
 tables['routes'].fetch('routes').each do |r|
-  next unless r['prefix'].start_with?('10.255.0.') && r['prefix'].end_with?('/32')
+  loopback = r['prefix'].start_with?('10.255.0.') && r['prefix'].end_with?('/32')
+  next unless loopback || r['path_type'].to_s.start_with?('ext')
   next if r['next_hops'].any? { _1['interface'] == 'lo' }
 
   b = r['backup']
@@ -59,7 +65,9 @@ tables['routes'].fetch('routes').each do |r|
          else
            first = ADDRESS.fetch(b['address'])
            mode = [b['protects'], ('fallback' if b['fallback'])].compact.join(' ')
-           "via #{first} #{mode} #{b['case']}: #{segments(b['labels'], first, adj).join(', ')}"
+           exit = "; exit #{name(b['exit'])}" if b['exit']
+           "via #{first} #{mode} #{b['case']}: #{segments(b['labels'], first, adj).join(', ')}#{exit}"
          end
-  puts "#{r['prefix'].delete_suffix('/32')} #{line}".strip
+  kind = r['path_type'] unless r['path_type'].to_s == 'intra'
+  puts [loopback ? r['prefix'].delete_suffix('/32') : r['prefix'], kind, line].compact.join(' ').strip
 end

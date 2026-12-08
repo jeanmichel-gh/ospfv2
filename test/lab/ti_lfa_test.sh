@@ -12,6 +12,10 @@
 #     the bridge, carrier kept, which BFD finds.
 #   behaviours: the simulator's srgb_change, stale_lsa and flap, read at
 #     r3 and r1.
+#   areas (docs/design/ti-lfa-inter-area.md, 7c): s1 and t1 are in area
+#     0.0.0.1, r3 its border router; t1 an ASBR. r1 and r6 repair t1 and
+#     its external toward r3, the exit; what leaves r3 during the repair
+#     is captured on its link to s1.
 #
 # Needs containerlab, sudo, the mpls_router and mpls_iptunnel modules,
 # FRR 10.2.1's image, and bfd4r beside this repository (../bfd4r).
@@ -149,6 +153,62 @@ spf_state() { api r1 show.spf | ruby -rjson -e 'puts JSON.parse($stdin.read)["st
 kernel_has_backup() { [ "$(docker exec "clab-$NAME-r1" ip route show 10.255.0.3 | grep -c 'metric 120')" = 1 ]; }
 route_has() { docker exec "clab-$NAME-$1" ip route show "$2" | grep "$3" >/dev/null; }
 no_route() { [ -z "$(docker exec "clab-$NAME-$1" ip route show "$2")" ]; }
+# +node+'s show.overview says it is an area border router.
+is_abr() { api "$1" show.overview | grep '"abr":true' >/dev/null; }
+# r1's database holds r3's type 4 for t1 in the backbone, and t1's type 5
+# for its external with forwarding address 0.0.0.0 (RFC 2328 16.4 (3)).
+type4_and_type5() {
+  api r1 show.database '{"detail":true}' | ruby -rjson -e '
+    l = JSON.parse($stdin.read)
+    t4 = l.any? { _1["type"] == 4 && _1["area"] == "0.0.0.0" && _1["ls_id"] == "10.255.0.10" && _1["advr"] == "10.255.0.3" }
+    t5 = l.any? { _1["type"] == 5 && _1["ls_id"] == "172.16.10.0" && _1["advr"] == "10.255.0.10" &&
+                  _1.dig("detail", "forwarding") == "0.0.0.0" }
+    exit(t4 && t5 ? 0 : 1)'
+}
+# t1's type 5 still at r1, live, while r3's type 4 for t1 is gone or at
+# MaxAge: r1 loses the external because it no longer reaches the ASBR
+# (RFC 2328 16.4 (3)), not because the type 5 went.
+type5_kept_type4_gone() {
+  api r1 show.database | ruby -rjson -e '
+    l = JSON.parse($stdin.read)
+    t4 = l.any? { _1["type"] == 4 && _1["ls_id"] == "10.255.0.10" && _1["advr"] == "10.255.0.3" && _1["age"] < 3600 }
+    t5 = l.any? { _1["type"] == 5 && _1["ls_id"] == "172.16.10.0" && _1["advr"] == "10.255.0.10" && _1["age"] < 3600 }
+    exit(!t4 && t5 ? 0 : 1)'
+}
+# What leaves r3 for s1 while r1's ospfd is stopped and its eth1 down:
+# pings from r1's loopback to t1 and to t1's external, captured on r3's
+# eth3. Prints tcpdump's lines, or fails with its stderr when it does not
+# say it is listening within 10 s: a capture that missed the probes would
+# look like a forwarding failure. icmp comes first in the filter: in a
+# BPF filter, mpls moves the offsets of what follows into the MPLS
+# payload, so "mpls or icmp" never matches a plain IP packet. Only this
+# capture is stopped: its PID, timeout's, which passes the signal on to
+# tcpdump, is kept in r3 and signalled, so another tcpdump there runs on.
+exit_capture() {
+  local f="$BASE/exit.txt" e="$BASE/exit.err" p end=$((SECONDS + 10))
+  local pidfile="/tmp/ti_lfa_exit_capture.$$.pid"
+  : > "$e"
+  docker exec "clab-$NAME-r3" sh -c 'echo $$ > "$1"; exec timeout 30 tcpdump -nn -l -i eth3 "icmp or mpls"' _ "$pidfile" \
+    > "$f" 2> "$e" &
+  p=$!
+  until grep 'listening on eth3' "$e" >/dev/null 2>&1; do
+    if ((SECONDS >= end)) || ! kill -0 "$p" 2>/dev/null; then
+      docker exec "clab-$NAME-r3" sh -c 'kill "$(cat "$1")"' _ "$pidfile" 2>/dev/null
+      wait "$p"
+      echo "tcpdump on r3's eth3 not listening within 10 s; its stderr:"
+      cat "$e"
+      return 1
+    fi
+    sleep 0.2
+  done
+  sudo nsenter -t "$(pid r1)" -n ping -q -i 0.2 -c 5 -W 1 -I 10.255.0.1 10.255.0.10 >/dev/null 2>&1
+  sudo nsenter -t "$(pid r1)" -n ping -q -i 0.2 -c 5 -W 1 -I 10.255.0.1 172.16.10.1 >/dev/null 2>&1
+  sleep 0.5
+  docker exec "clab-$NAME-r3" sh -c 'kill -INT "$(cat "$1")"; rm -f "$1"' _ "$pidfile"
+  wait "$p"
+  cat "$f"
+  sed 's/^/tcpdump: /' "$e"
+}
 pid() { docker inspect -f '{{.State.Pid}}' "clab-$NAME-$1"; }
 # Echo requests r3 has taken in, from its kernel's counters (Icmp:
 # InEchos). A capture drops packets on a loaded host; the counter does not.
@@ -213,6 +273,8 @@ wait_for 60 "r4 Full with r3 and r5" full r4 2
 wait_for 60 "r5 Full with r4, r6 and r2" full r5 3
 wait_for 60 "r6 Full with r1, r2, r5 and f1" full r6 4
 wait_for 60 "f1 Full with r1 and r6" frr_full
+check "r3 is an area border router, area 0.0.0.1 behind it" is_abr r3
+wait_for 30 "r1 holds r3's type 4 for t1 and t1's type 5, forwarding 0.0.0.0" type4_and_type5
 wait_for 30 "r1's BFD sessions to r2 and r6 up" bfd_up
 
 step "repairs at r1: eth1 to N with node protection, eth2 to f1"
@@ -220,8 +282,13 @@ step "repairs at r1: eth1 to N with node protection, eth2 to f1"
 # first f1's; then the destination's Node-SID in Q's SRGB (7.1).
 wait_for 60 "r3: adj f1-r6, r6-r5, r5-r4, then r3's SID in r4's SRGB (5.4)" \
   repair_is r1 10.255.0.3 "via f1 node p_and_q_apart: adj f1-r6, adj r6-r5, adj r5-r4, node r3@r4"
-wait_for 30 "t1, behind s1: as r3, t1's SID in r4's SRGB" \
-  repair_is r1 10.255.0.10 "via f1 node p_and_q_apart: adj f1-r6, adj r6-r5, adj r5-r4, node t1@r4"
+# t1 is inter-area: the repair goes to its exit, r3, the only ABR; Q is
+# r4, so r3's Node-SID, then t1's Prefix-SID in r3's SRGB, not r4's.
+wait_for 30 "t1, inter-area: to r3, the exit, then t1's SID in r3's SRGB" \
+  repair_is r1 10.255.0.10 "inter via f1 node p_and_q_apart: adj f1-r6, adj r6-r5, adj r5-r4, node r3@r4, node t1@r3; exit r3"
+# The external has no Prefix-SID: the repair ends at r3, which forwards IP.
+wait_for 30 "t1's external, behind r3's type 4: to r3, then IP" \
+  repair_is r1 172.16.10.0/24 "ext2 via f1 node p_and_q_apart: adj f1-r6, adj r6-r5, adj r5-r4, node r3@r4; exit r3"
 wait_for 30 "r4, Q itself: no SID after the Adj-SIDs" \
   repair_is r1 10.255.0.4 "via f1 node p_and_q_apart: adj f1-r6, adj r6-r5, adj r5-r4"
 wait_for 30 "r5: two Adj-SIDs" repair_is r1 10.255.0.5 "via f1 node p_and_q_apart: adj f1-r6, adj r6-r5"
@@ -242,6 +309,11 @@ for n in 1 2 3 4 5; do
     repair_is r6 "10.255.0.$n" "via f1 link neighbor: node r$n@f1"
 done
 wait_for 30 "f1 itself: no label" repair_is r6 10.255.0.7 "via f1 link neighbor:"
+# r6, a second PLR: Q is f1, not the exit, so r3's SID in f1's SRGB.
+wait_for 30 "t1 from r6: r3's SID in f1's SRGB, then t1's in r3's" \
+  repair_is r6 10.255.0.10 "inter via f1 link neighbor: node r3@f1, node t1@r3; exit r3"
+wait_for 30 "t1's external from r6: r3's SID in f1's SRGB, then IP" \
+  repair_is r6 172.16.10.0/24 "ext2 via f1 link neighbor: node r3@f1; exit r3"
 
 step "the kernel"
 wait_for 30 "r1's show.fib: every route and backup installed, 7 backups or more" fib_installed 7
@@ -254,8 +326,19 @@ wait_for 30 "r1's loopback reaches r3's" sudo nsenter -t "$(pid r1)" -n ping -c 
 # the kernel's alone, as in the first moments of a failure (step 5c).
 step "the kernel alone: r1's ospfd stopped, then its port on N loses carrier"
 n=$(lost "sudo kill -STOP $(pid r1); docker exec clab-$NAME-sw ip link set eth1 down")
+# Still stopped, eth1 still down: only the backups forward. s1's SRGB is
+# still 30000 (srgb_change comes later). A capture can drop packets, so
+# one of each is enough.
+out=$(exit_capture)
+ready=$?
 sudo kill -CONT "$(pid r1)"
 held "on the backup through f1" "$n" "${MAX_KERNEL_LOSS:-20}"
+((ready == 0)) || fail "$out"
+echo "$out" | sed 's/^/       /'
+check "r3 sends t1's packets to s1 with 30010, t1's SID in s1's SRGB" \
+  sh -c "echo \"\$1\" | grep 'label 30010.*> 10.255.0.10: ICMP echo request' >/dev/null" _ "$out"
+check "r3 sends the external's packets to s1 as IP" \
+  sh -c "echo \"\$1\" | grep -v MPLS | grep 'IP 10.255.0.1 > 172.16.10.1: ICMP echo request' >/dev/null" _ "$out"
 restore eth1
 check "commit: TI-LFA off on r1's eth1" commit r1 "delete protocols ospf area 0.0.0.0 interface eth1 post-convergence-lfa"
 wait_for 30 "r1's kernel has no backup to r3" sh -c "! docker exec clab-$NAME-r1 ip route show 10.255.0.3 | grep -q 'metric 120'"
@@ -309,10 +392,14 @@ wait_for 30 "stopped: r3 pushes 30010 again" route_has r3 10.255.0.10 "30010 via
 check "stale_lsa: t1's LSAs left as they were, s1 reports t1 gone" behave '{"name":"stale_lsa","router":"t1"}'
 wait_for 30 "r3 has no route to t1 (RFC 2328 16.1 (2)(b))" no_route r3 10.255.0.10
 wait_for 30 "r1 has no route to t1" no_route r1 10.255.0.10
+# r3 no longer reaches the ASBR, so it withdraws its type 4 (RFC 2328
+# 12.4.3), and r1 loses the external with it.
+wait_for 30 "r1 has no route to t1's external" no_route r1 172.16.10.0/24
+wait_for 10 "r1 still has t1's type 5, and r3's type 4 for t1 is gone or at MaxAge" type5_kept_type4_gone
 sim POST /api/behave/stop >/dev/null
 wait_for 30 "stopped: r3 has t1 again" route_has r3 10.255.0.10 "30010 via 10.0.39.2"
-wait_for 30 "stopped: r1 has t1's backup again" \
-  repair_is r1 10.255.0.10 "via f1 node p_and_q_apart: adj f1-r6, adj r6-r5, adj r5-r4, node t1@r4"
+wait_for 30 "stopped: r1 has t1's backup again" repair_is r1 10.255.0.10 "inter via f1 node p_and_q_apart: adj f1-r6, adj r6-r5, adj r5-r4, node r3@r4, node t1@r3; exit r3"
+wait_for 30 "stopped: r1 has the external's backup again" repair_is r1 172.16.10.0/24 "ext2 via f1 node p_and_q_apart: adj f1-r6, adj r6-r5, adj r5-r4, node r3@r4; exit r3"
 check "flap: s1's hellos stopped once" behave '{"name":"flap","count":1}'
 wait_for 15 "r3 loses t1 at its dead interval" no_route r3 10.255.0.10
 wait_for 30 "the hellos back: r3 has t1 again" route_has r3 10.255.0.10 "30010 via 10.0.39.2"

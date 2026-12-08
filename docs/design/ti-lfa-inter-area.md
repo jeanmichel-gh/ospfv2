@@ -2,7 +2,8 @@
 
 Status: approved by the owner, 2026-12-07, with the recommended answer
 to each open question. Step 7 of `docs/design/ti-lfa.md`. 7a built
-(#110), 7b built (#113); 7c waits on open question 3.
+(#110), 7b built (#113). 7c: the owner said start it, 2026-12-08,
+which answers open question 3 (#117); built (#120).
 
 ## What step 7 is
 
@@ -259,8 +260,151 @@ steps 4a and 4b did.
   - Measured on ospflab, 2026-12-08: the core's half, 11 tests in
     161 s; the packets, 2 tests in 31 s. Leaving out E's Node-SID
     failed both.
-- **7c.** Only if open question 3 is yes: `ospf-tilfa` gains a second
-  area, and its gate a case.
+- **7c.** `ospf-tilfa` gains a second area, and its gate cases. Below,
+  "7c: a second area in ospf-tilfa".
+
+  As built:
+  - The shape and the rows are as designed. The gate has 78 checks,
+    up from 68.
+  - `ti_lfa_repairs.rb` prints a route that is not intra-area with its
+    path type, `inter`, `ext1` or `ext2`, and its exit last:
+    `10.255.0.10 inter via f1 ...: ..., node r3@r4, node t1@r3; exit r3`.
+  - The capture's filter is `icmp or mpls`. In a BPF filter, `mpls`
+    moves the offsets of what follows into the MPLS payload, so `mpls or
+    icmp` never matched the external's plain IP packets. The first runs
+    failed on it; by hand, r3 sent them to s1 as IP.
+  - r3 gets the external's packets as IP: r4 pops r3's Node-SID (PHP).
+    t1's arrive with 23010 alone, and leave with 30010.
+  - From the review on #120: the capture waits, at most 10 s, for
+    tcpdump to say it is listening, and keeps its stderr; and during
+    `stale_lsa`, r1 must still hold t1's type 5 while r3's type 4 is
+    gone or at MaxAge, so the external goes for the ASBR's sake.
+  - Measured on ospflab, 2026-12-08, on `ospfv2:latest` (`6386ba2`),
+    every bound held: 78 of 78 checks. The kernel alone lost 0 of 800;
+    BFD 65.
+
+## 7c: a second area in ospf-tilfa
+
+The owner asked for 7c on 2026-12-08. The lab today is one area. This
+is the smallest change that gives r1, the lab's PLR, an inter-area and
+an external route to protect, and leaves every row the gate checks now
+as it is.
+
+### The shape
+
+r3's link to s1, 10.0.39.0/30, moves to area 0.0.0.1, and so does the
+simulator (`simulator.area` in `s1/sim.yml`). r3 becomes the only ABR.
+Area 1 is a normal area, not stub or NSSA: a stub area takes no type 5,
+and an NSSA's ASBR sends type 7, so neither gives the type 4 case.
+t1 sits in area 1, behind s1, and becomes an ASBR with one external,
+172.16.10.0/24, type 2, no forwarding address.
+
+```
+           area 0                       |   area 0.0.0.1
+  r1 ---- N ---- r2 ---- r3 (ABR) ------+---- s1 -- t1 (ASBR)
+  |       |      |       |              |             172.16.10.0/24
+  f1 ---- r6 --- r5 ---- r4             |
+```
+
+Everything else stays: r1's eth1 has `node-protection`, f1 is the
+bystander, N is broadcast with BFD.
+
+### What r1 should hold
+
+Protecting node r2, from r1, the exit E is r3 in both cases: it is the
+only ABR, and the only router in area 0 that reaches t1. Q is r4, which
+is not E, so E's Node-SID follows the repair (the rule, 3).
+
+| To | Kind | Segments |
+| --- | --- | --- |
+| t1, 10.255.0.10 | inter-area, Prefix-SID 10 | Adj f1-r6, Adj r6-r5, Adj r5-r4, 24003, 23010 |
+| 172.16.10.0/24 | external, ASBR t1 behind a type 4 from r3 | Adj f1-r6, Adj r6-r5, Adj r5-r4, 24003 |
+
+- t1's last label changes from 24010 (t1's SID in r4's SRGB, an
+  intra-area repair through Q) to 23010 (in E's SRGB). That is the
+  check that the inter-area rule ran, not the intra-area one.
+- The external has no Prefix-SID, so it ends at r3 as IP, the case
+  7a's three external entries cover.
+- The exit is in `show.routes`' `exit`. The gate checks it is r3.
+- r1's six other rows do not change: their routes stay in area 0.
+- **r6, the second PLR.** r6 protects its link to N, and t1 and the
+  external sit behind N from r6. Its backups go by f1, a neighbor in
+  P and Q, which is not E, so r3's Node-SID follows:
+
+  | At r6, to | Segments |
+  | --- | --- |
+  | t1 | 16003 (r3's SID in f1's SRGB), 23010 |
+  | 172.16.10.0/24 | 16003 |
+
+  Today r6's t1 backup is 16010, and the gate does not check it. Its
+  other rows, r1 to r5 and f1, do not change. These two rows run the
+  inter-area rule at a second PLR, with FRR as Q.
+
+### The gate
+
+`test/lab/ti_lfa_test.sh`:
+
+- r3's `show.overview` says `abr: true`.
+- r1 and r6 have t1 and the external as inter-area and external
+  routes, each with the backup above, exit r3.
+- **The type 4 the external depends on.** r1's database holds a type 4
+  from r3 for ASBR 10.255.0.10, and a type 5 from 10.255.0.10 for
+  172.16.10.0/24 with forwarding address 0.0.0.0 (RFC 2328 16.4: with
+  no forwarding address, the route goes to the ASBR, here found
+  through the type 4).
+- The cases that name t1 today: the t1 row and the `stale_lsa` one
+  take the new segments. `srgb_change` and `flap` look only at r3,
+  which reaches t1 inside area 1, so they keep their answers.
+- **`stale_lsa` covers the external too.** While it runs, r3 drops t1,
+  so it withdraws the type 4, and r1 loses the external route and its
+  backup with its route to t1. Stopped, r1 has both again, each with
+  the backup above. That runs the ASBR's resolution the row is for.
+- `ti_lfa_repairs.rb` prints routes beyond the loopbacks: the
+  external too, and `exit` when a backup has one.
+
+**What leaves r3 during the repair.** The failover flow ends at r3,
+and 7b's packet test looks only at the repair's first hop. So no case
+yet sees r3 act on the labels 7c adds: swap t1's Prefix-SID toward s1,
+or hand the external back to IP. One case does, during the existing
+failover with ospfd stopped at r1 (the kernel alone, so the backup is
+what forwards):
+
+- r1 sends a few pings from its loopback to t1, 10.255.0.10, and a
+  few to 172.16.10.1.
+- tcpdump on r3's eth3, the link to s1, captures what leaves.
+- Toward t1: MPLS, label 30010, t1's index in s1's SRGB.
+- Toward the external: plain IPv4, to 172.16.10.1.
+- r1's eth1 stays down and its ospfd stopped until the capture ends.
+  Once either comes back, plain forwarding would reach r3 too, and the
+  case would no longer show the backup forwarding.
+- It runs before `srgb_change`, or after that is stopped: 30010
+  holds only while s1's SRGB starts at 30000.
+
+t1 stays simulated: s1 answers nothing, so the case counts packets
+captured, not replies. A capture can drop packets on a loaded host
+(ABOUT.md, "Failover"), so it asks for at least one of each, not all.
+`kernel_ti_lfa_test.rb` (7b) still holds the stack at the first hop.
+
+### ABOUT.md and routescope
+
+- ABOUT.md gains the area, the rows and a line on the exit. The
+  diagram and comments at the top of `ospf-tilfa.clab.yml`, and the
+  comments in `s1/sim.yml` and `r3/ospfd.conf`, change with it.
+- Its "simulator's behaviours" section has a paragraph pasted into
+  the middle of a code span. 7c fixes it while it is there.
+- routescope runs its copy of the lab, made by `routescope-labs
+  install`. The build checks routescope's lab tests for anything that
+  pins ospf-tilfa's single area, and says so in the pull request.
+
+### Not chosen
+
+- **Two ABRs, r3 and r4, with r3-r4 in area 1.** It would test the
+  exit that moves with the failure. But r3 would leave area 0's ring:
+  r1's repairs to r3, t1 and the failover flow would all change. The
+  namespace lab holds that case (`ti_lfa_ia_exit_moves`).
+- **FRR as an ABR.** The namespace lab recorded it (7b): it gives no
+  Node-SID in the other area.
+- **A virtual link.** Same: the namespace lab has the entry.
 
 ## Open questions for the owner
 
@@ -286,3 +430,8 @@ Each has a recommended answer.
    post-convergence exit in the same step? *Recommended: no.* They work
    today, and that would be its own change, with its own catalog
    entries.
+6. **7c's shape.** One ABR, r3, with the link to s1 in area 1, as
+   above? Or two ABRs? *Recommended: one ABR.* It keeps the gate's
+   other rows and its failover as they are.
+7. **7c's external.** Should t1 also carry an external, the type 4
+   case? *Recommended: yes.* One line in `sim.yml` and one row.
