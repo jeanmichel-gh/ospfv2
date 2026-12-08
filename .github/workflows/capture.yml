@@ -28,3 +28,11 @@ jobs:
         run: BGP_TEST_DIR="$RUNNER_TEMP/bgptest" KEEP_LAB=1 test/lab/bgp_test.sh ospf-bgp
       - name: capture
         run: bash test/capture/bgp_capture.sh
+      # What FRR this job ran (routescope protocol-conventions.md,
+      # amendment 1's rule 5): each FRR image on the machine with its
+      # digest, and native FRR's version. Images stay named by tag.
+      - name: FRR that ran
+        if: always()
+        run: |
+          docker images --digests --format '{{.Repository}}:{{.Tag}} {{.Digest}}' 2>/dev/null | grep -i frr || echo "no FRR image"
+          dpkg-query -W -f='native frr ${Version}\n' frr 2>/dev/null || echo "no native FRR"
