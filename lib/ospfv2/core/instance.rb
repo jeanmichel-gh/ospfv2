@@ -513,8 +513,8 @@ module OSPFv2
       # Selects each area's winning FADs again (RFC 9350 section 5.3). A
       # change of winner, participation or reason is a flex_algo event; a
       # change of participation originates the area's RI and Node-SID
-      # LSAs again. After each label computation (each SPF run, each
-      # opaque LSA change) and each commit.
+      # LSAs again. After each SPF run and each commit
+      # (docs/design/flex-algo.md, "8. Time").
       def update_flex_algo
         cfg = @sr && @opaque ? (@sr[:flex_algo] || {}) : {}
         as = @as_lsdb.live.select { _1.type == 11 && (_1.ls_id >> 24) == RouterInformation::OPAQUE_TYPE && reachable?(_1.advr) }
