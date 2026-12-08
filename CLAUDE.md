@@ -550,7 +550,9 @@ fixed in `docs/design/ti-lfa-held-backups.md`: a route still out of an
 interface that lost carrier keeps its backup until SPF moves it,
 through RFC 8405's long delay. And on BFD Down or the dead interval it
 takes the repair at once, IP and label routes
-(`docs/design/ti-lfa-repair-on-detection.md`). Steps 7 to 9 are
+(`docs/design/ti-lfa-repair-on-detection.md`), even when a neighbor's
+LSA shows the failure before our BFD does
+(`docs/design/ti-lfa-lsdb-first.md`). Steps 7 to 9 are
 next, each its own pull request: inter-area and external routes (designed
 in `docs/design/ti-lfa-inter-area.md`, approved; 7a, the computation,
 built (#110); 7b, the namespace lab in two areas, built (#113)), per
