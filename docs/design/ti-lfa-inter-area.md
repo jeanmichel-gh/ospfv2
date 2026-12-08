@@ -2,7 +2,8 @@
 
 Status: approved by the owner, 2026-12-07, with the recommended answer
 to each open question. Step 7 of `docs/design/ti-lfa.md`. 7a built
-(#110), 7b built (#113); 7c waits on open question 3.
+(#110), 7b built (#113). 7c: the owner said start it, 2026-12-08,
+which answers open question 3; its design, below, waits for approval.
 
 ## What step 7 is
 
@@ -259,8 +260,89 @@ steps 4a and 4b did.
   - Measured on ospflab, 2026-12-08: the core's half, 11 tests in
     161 s; the packets, 2 tests in 31 s. Leaving out E's Node-SID
     failed both.
-- **7c.** Only if open question 3 is yes: `ospf-tilfa` gains a second
-  area, and its gate a case.
+- **7c.** `ospf-tilfa` gains a second area, and its gate cases. Below,
+  "7c: a second area in ospf-tilfa".
+
+## 7c: a second area in ospf-tilfa
+
+The owner asked for 7c on 2026-12-08. The lab today is one area. This
+is the smallest change that gives r1, the lab's PLR, an inter-area and
+an external route to protect, and leaves every row the gate checks now
+as it is.
+
+### The shape
+
+r3's link to s1, 10.0.39.0/30, moves to area 0.0.0.1, and so does the
+simulator (`simulator.area` in `s1/sim.yml`). r3 becomes the only ABR.
+t1 sits in area 1, behind s1, and becomes an ASBR with one external,
+172.16.10.0/24, type 2, no forwarding address.
+
+```
+           area 0                       |   area 0.0.0.1
+  r1 ---- N ---- r2 ---- r3 (ABR) ------+---- s1 -- t1 (ASBR)
+  |       |      |       |              |             172.16.10.0/24
+  f1 ---- r6 --- r5 ---- r4             |
+```
+
+Everything else stays: r1's eth1 has `node-protection`, f1 is the
+bystander, N is broadcast with BFD.
+
+### What r1 should hold
+
+Protecting node r2, from r1, the exit E is r3 in both cases: it is the
+only ABR, and the only router in area 0 that reaches t1. Q is r4, which
+is not E, so E's Node-SID follows the repair (the rule, 3).
+
+| To | Kind | Segments |
+| --- | --- | --- |
+| t1, 10.255.0.10 | inter-area, Prefix-SID 10 | Adj f1-r6, Adj r6-r5, Adj r5-r4, 24003, 23010 |
+| 172.16.10.0/24 | external, ASBR t1 behind a type 4 from r3 | Adj f1-r6, Adj r6-r5, Adj r5-r4, 24003 |
+
+- t1's last label changes from 24010 (t1's SID in r4's SRGB, an
+  intra-area repair through Q) to 23010 (in E's SRGB). That is the
+  check that the inter-area rule ran, not the intra-area one.
+- The external has no Prefix-SID, so it ends at r3 as IP, the case
+  7a's three external entries cover.
+- The exit is in `show.routes`' `exit`. The gate checks it is r3.
+- The six other rows, and r6's, do not change: their routes stay in
+  area 0.
+
+### The gate
+
+`test/lab/ti_lfa_test.sh`:
+
+- r3's `show.overview` says `abr: true`.
+- r1 has t1 and the external as inter-area and external routes, each
+  with the backup above, exit r3.
+- The cases that name t1 today: the t1 row and the `stale_lsa` one
+  take the new segments. `srgb_change` and `flap` look only at r3,
+  which reaches t1 inside area 1, so they keep their answers.
+- `ti_lfa_repairs.rb` prints routes beyond the loopbacks: the
+  external too, and `exit` when a backup has one.
+
+Not added: a failover over the new routes. t1 is simulated, so a
+packet to it stops at s1; and the repair is the same path as r3's,
+which the failover case already counts. `kernel_ti_lfa_test.rb` holds
+the packets of an inter-area repair (7b).
+
+### ABOUT.md and routescope
+
+- ABOUT.md gains the area, the two rows and a line on the exit.
+- Its "simulator's behaviours" section has a paragraph pasted into
+  the middle of a code span. 7c fixes it while it is there.
+- routescope runs its copy of the lab, made by `routescope-labs
+  install`. The build checks routescope's lab tests for anything that
+  pins ospf-tilfa's single area, and says so in the pull request.
+
+### Not chosen
+
+- **Two ABRs, r3 and r4, with r3-r4 in area 1.** It would test the
+  exit that moves with the failure. But r3 would leave area 0's ring:
+  r1's repairs to r3, t1 and the failover flow would all change. The
+  namespace lab holds that case (`ti_lfa_ia_exit_moves`).
+- **FRR as an ABR.** The namespace lab recorded it (7b): it gives no
+  Node-SID in the other area.
+- **A virtual link.** Same: the namespace lab has the entry.
 
 ## Open questions for the owner
 
@@ -286,3 +368,8 @@ Each has a recommended answer.
    post-convergence exit in the same step? *Recommended: no.* They work
    today, and that would be its own change, with its own catalog
    entries.
+6. **7c's shape.** One ABR, r3, with the link to s1 in area 1, as
+   above? Or two ABRs? *Recommended: one ABR.* It keeps the gate's
+   other rows and its failover as they are.
+7. **7c's external.** Should t1 also carry an external, the type 4
+   case? *Recommended: yes.* One line in `sim.yml` and one row.
