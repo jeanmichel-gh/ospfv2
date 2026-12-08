@@ -64,7 +64,12 @@ module OSPFv2
         # the last computation while the route still goes out an interface
         # that is gone (docs/design/ti-lfa-held-backups.md). +exit+: an
         # inter-area or external route's exit, E, as a graph node.
-        Backup = Struct.new(:interface, :gateway, :labels, :repair, :fallback, :held, :exit) do
+        #
+        # +algorithm+: N, for a flexible algorithm's label route
+        # (docs/design/ti-lfa-flex-algo.md); nil for algorithm 0. +fad+:
+        # N's winning FAD when it was computed, its originator and itself,
+        # which rule 5 checks a held backup against.
+        Backup = Struct.new(:interface, :gateway, :labels, :repair, :fallback, :held, :exit, :algorithm, :fad) do
           def protected? = true
 
           # :link or :node, what it protects against.
@@ -88,13 +93,20 @@ module OSPFv2
         # the link's backup because the node left them unprotected. +held+:
         # the interface is gone, and these are the routes still out of it,
         # with the backups they had (docs/design/ti-lfa-held-backups.md).
+        # +algorithm+: 0, or the flexible algorithm whose label routes it
+        # counts.
         Summary = Struct.new(:area, :interface, :neighbor, :network, :mode, :protected, :ecmp, :unprotected,
-                             :fallback, :held, keyword_init: true)
+                             :fallback, :held, :algorithm, keyword_init: true)
 
         # Per area: how many trees, how long it took.
         Run = Struct.new(:trees, :seconds)
 
         attr_reader :routes, :labels, :summaries, :areas, :maximum_labels
+
+        # Each flexible algorithm's label routes' backups (Backup, Ecmp or
+        # Unprotected): { [N, "p/len"] => backup }. #labels has them by
+        # in-label too.
+        attr_reader :flex
 
         # +interfaces+: name => :link or :node, the interfaces with TI-LFA.
         # +maximum_labels+: the most labels a backup pushes. +previous+: the
@@ -117,6 +129,12 @@ module OSPFv2
           @labels = {}
           @summaries = []
           @areas = {}
+          @algorithm = 0      # the algorithm being computed
+          @flex = {}
+          @flex_repairs = {}  # [N, dest] => Taken, its route and the Backup taken now
+          @label_surviving = {} # N's in-label => its next hops the failure left
+          @withdrawn = []     # N's in-labels with no route until SPF (rule 5)
+          @graphs = {}        # [area id, N] => N's graph
         end
 
         def compute
@@ -143,13 +161,41 @@ module OSPFv2
             @kept += gone.map { _1[0].name }
             ti = @ti = TiLfa.new(graph, root: @me, max_depth: @maximum_labels)
             list.sort_by { |i, _| i.name }.each { |i, mode| protect(graph, ti, aid, i, mode) }
-            @areas[aid] = Run.new(graph.trees, @i.loop.clock.now - started)
+            trees = graph.trees + flex_protect(aid, list)
+            @areas[aid] = Run.new(trees, @i.loop.clock.now - started)
           end
           hold
+          @algorithm = 0
           repair
+          flex_repair
           label_backups
           self
         end
+
+        # The flexible algorithms ospfd takes part in, in +aid+, with a tree.
+        def algorithms(aid) = (@i.respond_to?(:flex_trees) && @i.flex_trees || {}).keys.select { _1[0] == aid }.map(&:last).sort
+
+        # Each algorithm N's label routes in +aid+, on its own graph
+        # (docs/design/ti-lfa-flex-algo.md, rules 1 to 3). An interface
+        # whose link N prunes carries none of N's routes. The trees counted.
+        def flex_protect(aid, list)
+          algorithms(aid).sum do |n|
+            @algorithm = n
+            graph = graph_for(aid, n)
+            ti = @ti = TiLfa.new(graph, root: @me, max_depth: @maximum_labels)
+            list.sort_by { |i, _| i.name }.each do |i, mode|
+              t = target_of(i)
+              next if t.nil? || graph.keys(@me, t).empty?
+
+              protect(graph, ti, aid, i, mode)
+            end
+            graph.trees
+          ensure
+            @algorithm = 0
+          end
+        end
+
+        def graph_for(aid, n) = @graphs[[aid, n]] ||= Graph.from_instance(@i, aid, algorithm: n)
 
         # The repairs taken now (docs/design/ti-lfa-repair-on-detection.md):
         # route dest => Backup, for each route whose next hops all go
@@ -165,13 +211,27 @@ module OSPFv2
         attr_reader :label_repairs
 
         # How many routes the failure of the adjacency on +ifname+ to
-        # +address+ repaired.
-        def repaired_through(ifname, address) = @repaired_through[[ifname, address]]
+        # +address+ repaired; with +algorithm+ N, how many of N's label
+        # routes.
+        def repaired_through(ifname, address, algorithm = 0)
+          @repaired_through[algorithm.zero? ? [ifname, address] : [ifname, address, algorithm]]
+        end
+
+        # N's in-label => the next hops a failure left its label route.
+        attr_reader :label_surviving
+
+        # N's in-labels whose label route is withdrawn until SPF gives it
+        # next hops (docs/design/ti-lfa-flex-algo.md, rule 5).
+        attr_reader :withdrawn
+
+        # [N, dest] => the Backup N's label route takes now.
+        def flex_repairs = @flex_repairs.transform_values(&:backup)
 
         # All the FIB takes from here, to tell a change.
         def forwarding
           [installable, @repairs.transform_values { [_1.interface, _1.gateway, _1.labels] }.sort.to_h,
-           @surviving.transform_values { |hops| hops.map(&:sort_key).sort }.sort.to_h, @label_repairs.sort.to_h]
+           @surviving.transform_values { |hops| hops.map(&:sort_key).sort }.sort.to_h, @label_repairs.sort.to_h,
+           @label_surviving.transform_values { |hops| hops.map(&:sort_key).sort }.sort.to_h, @withdrawn.sort]
         end
 
         # What the FIB installs: each backup's next hop and labels, by
@@ -185,12 +245,14 @@ module OSPFv2
           @summaries.map do |s|
             { area: Addr.to_s(s.area), interface: s.interface, neighbor: s.neighbor && Addr.to_s(s.neighbor),
               network: s.network && Addr.to_s(s.network), mode: s.mode.to_s, protected: s.protected, ecmp: s.ecmp,
-              fallback: s.fallback, unprotected: s.unprotected.sort.to_h.transform_keys(&:to_s), held: s.held }.compact
+              fallback: s.fallback, unprotected: s.unprotected.sort.to_h.transform_keys(&:to_s), held: s.held,
+              algorithm: s.algorithm }.compact
           end
         end
 
-        # The Summary a route's backup was counted in.
-        def summary_of(dest) = @summary_of[dest]
+        # The Summary a route's backup was counted in: by "p/len" for
+        # algorithm 0, by [N, "p/len"] for N.
+        def summary_of(key) = @summary_of[key]
 
         private
 
@@ -209,30 +271,103 @@ module OSPFv2
           return unless @previous
 
           held = {}.compare_by_identity # the last computation's Summary => its held one
-          @interfaces.each_key.sort.each do |name|
-            routes_through(name).each do |route, on|
-              dest = route.dest_s
-              next if @routes.key?(dest)
-              next unless @kept.include?(name) || on.any? { failed?(_1.interface, _1.gateway) }
+          ([0] + held_algorithms).each do |n|
+            @algorithm = n
+            @interfaces.each_key.sort.each do |name|
+              routes_through(name).each do |route, on|
+                key = key_of(route.dest_s)
+                next if table.key?(key)
+                next unless @kept.include?(name) || on.any? { failed?(_1.interface, _1.gateway) }
 
-              b = @previous.routes[dest] or next
-              was = @previous.summary_of(dest) or next
-              next if b.is_a?(Backup) && failed?(b.interface, b.gateway)
+                b = (n.zero? ? @previous.routes : @previous.flex)[key] or next
+                was = @previous.summary_of(key) or next
+                next if b.is_a?(Backup) && failed?(b.interface, b.gateway)
 
-              b = b.dup.tap { _1.held = true } if b.is_a?(Backup)
-              summary = held[was] ||= was.dup.tap do |s|
-                s.protected = s.ecmp = s.fallback = 0
-                s.unprotected = Hash.new(0)
-                s.held = true
+                b = b.dup.tap { _1.held = true } if b.is_a?(Backup)
+                b = recheck(route, b) unless n.zero?
+                summary = held[was] ||= was.dup.tap do |s|
+                  s.protected = s.ecmp = s.fallback = 0
+                  s.unprotected = Hash.new(0)
+                  s.held = true
+                end
+                record(summary, route, b)
               end
-              record(summary, route, b)
             end
           end
+          @algorithm = 0
           held.each_value do |s|
             @summaries << s
             @areas[s.area] ||= @previous.areas[s.area]
           end
         end
+
+        # The algorithms whose backups may be held: those computed last
+        # time and those with a tree now.
+        def held_algorithms
+          (@previous.flex.keys.map(&:first) + (@i.respond_to?(:flex_trees) && @i.flex_trees || {}).keys.map(&:last)).uniq.sort
+        end
+
+        # docs/design/ti-lfa-flex-algo.md, rule 5: a held backup of N
+        # checked against N as it is now, then encoded again from its
+        # segments with the bindings of now. N's winning FAD, its
+        # originator and whether we take part; each Adj-SID an edge of N's
+        # graph, the way it is used; each Node-SID's router in N with a
+        # Node-SID for N; the first hop's link an edge. Encoding again
+        # takes every label as it is advertised now; a missing one fails.
+        # A backup that fails is Unprotected, :constraints_changed: it is
+        # not computed again, since the graph of now is what made it held.
+        def recheck(route, b)
+          return b unless b.is_a?(Backup)
+
+          aid = route.area
+          n = @algorithm
+          gone = Unprotected.new(:constraints_changed, b.repair.failure)
+          now = @i.flex_now(aid, n)
+          return gone unless now && b.fad == [now[:winner], now[:fad]]
+
+          graph = (@now_graphs ||= {})[[aid, n]] ||= Graph.from_instance(@i, aid, algorithm: n, calculation: now[:algorithm])
+          rep = b.repair
+          return gone unless edge?(graph, @me, rep.via || rep.first_hop, rep.key)
+          return gone unless rep.via.nil? || edge?(graph, rep.via, rep.first_hop, nil)
+
+          rep.segments.each do |seg|
+            if seg[:node]
+              return gone unless graph.node_sids.key?(seg[:node])
+            elsif !edge?(graph, *seg[:adj], seg[:key])
+              return gone
+            end
+          end
+          again = encode(graph, aid, route, rep)
+          return gone unless again.is_a?(Backup)
+
+          b.labels = again.labels
+          b.gateway = again.gateway
+          b.interface = again.interface
+          b
+        end
+
+        # Whether N's graph has the edge from +from+ to +to+ over +key+;
+        # with no key, across a network (a LAN Adj-SID) or by any link.
+        def edge?(graph, from, to, key)
+          return true if graph.keys(from, to).include?(key)
+          return false unless key.nil?
+
+          !graph.keys(from, to).empty? ||
+            graph.neighbors(from).any? { |w| graph.pseudonode?(w) && !graph.keys(w, to).empty? }
+        end
+
+        # N's winning FAD in +aid+ as the last SPF run selected it, while we
+        # take part, as [its originator, the FAD], or nil. The one a backup
+        # was computed under.
+        def fad_of(aid, n)
+          fad = @i.respond_to?(:flex_definitions) && @i.flex_definitions&.dig(aid, n) or return nil
+          [@i.flex_algo(aid).dig(n, :winner, :router_id), fad]
+        end
+
+        # The table of the algorithm being computed, and a route's key in it.
+        def table = @algorithm.zero? ? @routes : @flex
+
+        def key_of(dest) = @algorithm.zero? ? dest : [@algorithm, dest]
 
         # Whether the way out by +ifname+ to +gateway+ failed: its interface
         # is gone or down, or its adjacency left Full.
@@ -296,11 +431,25 @@ module OSPFv2
         # The routes whose next hops leave on interface +name+, with those
         # hops. Not a network of ours on it: nothing to repair there.
         def routes_through(name)
-          @i.route_table.routes.values.sort_by { [_1.prefix, _1.prefix_len] }.filter_map do |route|
+          table_routes(name).sort_by { [_1.prefix, _1.prefix_len] }.filter_map do |route|
             on = route.next_hops.select { _1.interface == name }
             [route, on] unless on.empty? || on.any? { _1.gateway.nil? }
           end
         end
+
+        # The routes of the algorithm being computed: SPF's for 0, N's tree
+        # in the area of interface +name+ for N. routes_through keeps those
+        # out of +name+.
+        def table_routes(name = nil)
+          return @i.route_table.routes.values if @algorithm.zero?
+
+          # A gone interface has no area left: N's tree in every area.
+          aid = name && @i.interfaces[name]&.area&.id
+          aids = aid ? [aid] : algorithms_areas
+          aids.flat_map { |aid| (@i.flex_trees[[aid, @algorithm]]&.routes || {}).values }
+        end
+
+        def algorithms_areas = @i.flex_trees.keys.select { _1[1] == @algorithm }.map(&:first)
 
         # Node protection: each route against the neighbor F its hops on
         # +iface+ lead to, else the link's backup as a fallback.
@@ -342,7 +491,7 @@ module OSPFv2
 
         def summary_for(aid, iface, neighbor, mode)
           Summary.new(area: aid, interface: iface.name, neighbor: neighbor, network: iface.p2p? ? nil : iface.dr,
-                      mode: mode, protected: 0, ecmp: 0, unprotected: Hash.new(0), fallback: 0)
+                      mode: mode, protected: 0, ecmp: 0, unprotected: Hash.new(0), fallback: 0, algorithm: @algorithm)
         end
 
         # The router ID a next hop leads to, by its gateway's neighbor.
@@ -351,8 +500,9 @@ module OSPFv2
         end
 
         def record(summary, route, backup)
-          @routes[route.dest_s] = backup
-          @summary_of[route.dest_s] = summary
+          key = key_of(route.dest_s)
+          table[key] = backup
+          @summary_of[key] = summary
           count(summary, backup)
         end
 
@@ -557,7 +707,7 @@ module OSPFv2
               graph.adj_sid(*s[:adj], s[:key])
             end
           end
-          sid = @i.sr_labels&.sids&.[](route.dest_s)
+          sid = sid_for(route.dest_s, @algorithm)
           if exit
             unless rep.q == exit
               index = graph.node_sids[exit] or return Unprotected.new(:no_sid, rep.failure)
@@ -570,7 +720,13 @@ module OSPFv2
           return Unprotected.new(:no_label, rep.failure) if labels.any?(&:nil?)
           return Unprotected.new(:too_deep, rep.failure) if labels.size > @maximum_labels
 
-          Backup.new(out.name, nbr.address, labels, rep, false, nil, exit)
+          n = @algorithm
+          Backup.new(out.name, nbr.address, labels, rep, false, nil, exit, n.zero? ? nil : n, n.zero? ? nil : fad_of(aid, n))
+        end
+
+        # The route's Prefix-SID for algorithm +n+: { index:, flags:, ... }.
+        def sid_for(dest, n)
+          n.zero? ? @i.sr_labels&.sids&.[](dest) : @i.sr_labels&.flex_sids&.[]([n, dest])
         end
 
         # A router's SRGB in +aid+, as the label table read it.
@@ -578,10 +734,9 @@ module OSPFv2
           @i.sr_labels&.nodes&.[]([aid, Addr.to_s(node[1])])&.srgb || []
         end
 
-        # A Prefix-SID's label route backs up as its prefix does. Only
-        # algorithm 0's: a flex-algo's backup must keep its constraints
-        # (RFC 9350 section 14.1), which waits for TI-LFA per algorithm
-        # (docs/design/flex-algo.md, step 10).
+        # A Prefix-SID's label route backs up as its prefix does; a
+        # flexible algorithm's label route has its own backup, computed on
+        # N's graph (docs/design/ti-lfa-flex-algo.md).
         def label_backups
           (@i.sr_labels&.entries || {}).each_value do |e|
             next unless e.kind == :prefix_sid && e.algorithm.zero? && (b = @routes[e.fec])
@@ -599,6 +754,49 @@ module OSPFv2
             @labels[label] = b
             @label_repairs[label] = [b.interface, b.gateway, stack]
           end
+          flex_label_backups
+        end
+
+        def flex_label_backups
+          sids = @i.sr_labels&.flex_sids || {}
+          @flex.each do |key, b|
+            label = sids.dig(key, :in_label) and @labels[label] = b
+          end
+          @flex_repairs.each do |(n, dest), b|
+            label = sids.dig([n, dest], :in_label) or next
+            stack = label_stack(b.route, b.backup, n) or next
+            @label_repairs[label] = [b.backup.interface, b.backup.gateway, stack]
+          end
+        end
+
+        # RFC 5286 section 4 for N's label routes (rule 4): each whose next
+        # hops all failed takes its Backup; one with some left keeps
+        # those. One left with none and no Backup to take is withdrawn
+        # until N's tree gives it next hops again (rule 5): its route
+        # still goes out the failure.
+        Taken = Struct.new(:route, :backup)
+
+        def flex_repair
+          sids = @i.sr_labels&.flex_sids || {}
+          (@i.respond_to?(:flex_trees) && @i.flex_trees || {}).each do |(_, n), t|
+            t.routes.each_value do |route|
+              gone = route.next_hops.select { |h| @interfaces.key?(h.interface) && failed?(h.interface, h.gateway) }
+              next if gone.empty?
+
+              label = sids.dig([n, route.dest_s], :in_label)
+              live = route.next_hops - gone
+              b = @flex[[n, route.dest_s]]
+              if !live.empty?
+                @label_surviving[label] = live if label
+              elsif b.is_a?(Backup) && !failed?(b.interface, b.gateway)
+                @flex_repairs[[n, route.dest_s]] = Taken.new(route, b)
+                gone.map { [_1.interface, _1.gateway, n] }.uniq.each { @repaired_through[_1] += 1 } if label
+              elsif label
+                @withdrawn << label
+              end
+            end
+          end
+          @withdrawn.uniq!
         end
 
         # A repaired label route's out-labels, by RFC 9855 section 7.1: the
@@ -608,8 +806,8 @@ module OSPFv2
         # node (rule 1), or ends at D itself, which then expects no label.
         # The IP backup's labels are the list plus that SID when Q is not
         # D. nil when a label is missing or the stack is too deep.
-        def label_stack(route, b)
-          sid = route && @i.sr_labels&.sids&.[](route.dest_s) or return nil
+        def label_stack(route, b, n = 0)
+          sid = route && sid_for(route.dest_s, n) or return nil
           rep = b.repair
           list = b.labels.first(rep.segments.size)
           d = [:router, route.advr]

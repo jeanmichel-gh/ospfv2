@@ -122,9 +122,11 @@ module OSPFv2
       # [:router, id] and [:network, DR address], and the router-LSA link
       # (nil out of a network, whose links to its routers cost 0). TI-LFA
       # builds its graph from these, so its trees are SPF's
-      # (docs/design/ti-lfa.md, "The graph").
-      def self.links(lsas)
-        Calculation.new(0, [], [], 1).links(Area.new(id: 0, lsas: lsas))
+      # (docs/design/ti-lfa.md, "The graph"). With an +algorithm+, its
+      # links only, at its metric, each direction as its originator's
+      # attributes leave it (docs/design/ti-lfa-flex-algo.md, rule 1).
+      def self.links(lsas, algorithm: nil)
+        Calculation.new(0, [], [], 1, algorithm: algorithm).links(Area.new(id: 0, lsas: lsas))
       end
 
       def self.run(router_id:, areas:, externals: [], max_paths: 16)
@@ -250,6 +252,10 @@ module OSPFv2
           vertices = db.routers.map { |id, lsa| Vertex.new([:router, id], lsa, 0, [], []) } +
                      db.networks.keys.filter_map { |a| (n = db.network(a)) && Vertex.new([:network, a], n, 0, [], []) }
           vertices.each do |v|
+            # Under an algorithm, a router that does not take part is no
+            # vertex: its own links are not edges either.
+            next if v.id[0] == :router && !taking_part?(v.id[1])
+
             each_transit_link(db, v) { |w_id, _w, cost, link| out << [v.id, w_id, cost, link] }
           end
           out

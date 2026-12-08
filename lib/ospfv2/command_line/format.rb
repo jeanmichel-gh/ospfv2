@@ -645,18 +645,19 @@ module OSPFv2
       # ---- TI-LFA ----
 
       # "show ospf backup coverage", "show ip ospf fast-reroute
-      # prefix-summary": per area, each protected interface.
+      # prefix-summary": per area, each protected interface, per
+      # algorithm (docs/design/ti-lfa-flex-algo.md).
       def ti_lfa(t)
         return 'TI-LFA is off' unless t['enabled']
         out = ["TI-LFA, at most #{t['maximum_labels']} labels; " \
                "backups #{t['kernel'] ? 'in the kernel' : 'computed, not installed'}"]
-        widths = [10, 22, 5, -9, -5, -8, 0]
+        widths = [10, 22, 5, -4, -9, -5, -8, 0]
         t['areas'].each do |area, a|
           out << '' << "Area #{area}: #{a['trees']} trees, #{ms(a['milliseconds'])} ms"
-          out << row(%w[Interface Neighbor Mode Protected ECMP Fallback Unprotected], widths)
+          out << row(%w[Interface Neighbor Mode Algo Protected ECMP Fallback Unprotected], widths)
           a['protecting'].each do |p|
             why = p['unprotected'].map { |k, v| "#{v} #{k}" }.join(', ')
-            out << row([p['interface'], p['neighbor'], p['mode'], p['protected'], p['ecmp'], p['fallback'],
+            out << row([p['interface'], p['neighbor'], p['mode'], p['algorithm'] || 0, p['protected'], p['ecmp'], p['fallback'],
                         why.empty? ? '-' : why], widths)
           end
         end
@@ -677,7 +678,7 @@ module OSPFv2
                  else
                    labels = b['labels'].empty? ? '-' : b['labels'].join(' ')
                    repair = "#{b['case']}, P #{b['p']}, Q #{b['q']}#{b['exit'] ? ", exit #{b['exit']}" : ''}" \
-                            "#{b['fallback'] ? ', fallback' : ''}"
+                            "#{b['fallback'] ? ', fallback' : ''}#{b['algorithm'] ? ", algorithm #{b['algorithm']}" : ''}"
                    row([r['prefix'], b['address'], b['interface'], labels, repair], widths)
                  end
           out << "  path #{b['path'].join(' ')}" if b && b['path']

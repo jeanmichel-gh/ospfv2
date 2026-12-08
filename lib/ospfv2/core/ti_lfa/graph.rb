@@ -78,15 +78,19 @@ module OSPFv2
         # +links+: [from, to, metric, key], one per direction. +pairs+:
         # { [from, to, key] => [to, from, key] }, which direction of a
         # parallel link is the other's; with one link each way, none is
-        # needed.
-        def initialize(links, pseudonodes: [], node_sids: {}, adj_sids: {}, pairs: {})
+        # needed. +directed+: take each direction as given, with no check
+        # that the other is there. A flexible algorithm's graph is so: SPF
+        # did the two-way check on the unpruned LSAs, and its rules may
+        # prune one direction of a link and keep the other
+        # (docs/design/ti-lfa-flex-algo.md, rule 1).
+        def initialize(links, pseudonodes: [], node_sids: {}, adj_sids: {}, pairs: {}, directed: false)
           all = {}
           links.each { |from, to, metric, key| ((all[from] ||= {})[to] ||= {})[key] = metric }
           @edges = {}
           @incoming = {}
           all.each do |from, tos|
             tos.each do |to, keys|
-              next unless all[to]&.key?(from)
+              next unless directed || all[to]&.key?(from)
 
               (@edges[from] ||= {})[to] = keys
               (@incoming[to] ||= {})[from] = keys
@@ -108,9 +112,11 @@ module OSPFv2
         # One area's graph from its live LSAs, read as Spf reads them
         # (Spf.links). A virtual link is left out: it is not a link of
         # this area. Parallel point-to-point links are paired by the stub
-        # subnet both ends advertise (RFC 2328 12.4.1.1, option 1).
-        def self.from_area(lsas, node_sids: {}, adj_sids: {})
-          links = Spf.links(lsas).reject { |_, _, _, l| l&.type == 4 }
+        # subnet both ends advertise (RFC 2328 12.4.1.1, option 1). With
+        # an +algorithm+ (Spf::Algorithm), its graph: its routers, its
+        # links and its metric, each direction as SPF gives it.
+        def self.from_area(lsas, node_sids: {}, adj_sids: {}, algorithm: nil)
+          links = Spf.links(lsas, algorithm: algorithm).reject { |_, _, _, l| l&.type == 4 }
           list = links.map { |from, to, metric, l| [from, to, metric, l&.data] }
           stubs = lsas.select { _1.type == 1 && _1.ls_id == _1.advr && !_1.max_age? }.to_h do |l|
             body = begin
@@ -121,7 +127,8 @@ module OSPFv2
             [[:router, l.advr], (body&.last || []).select { _1.type == 3 }.map { [_1.id, _1.data] }]
           end
           pseudo = list.flat_map { [_1[0], _1[1]] }.uniq.select { _1[0] == :network }
-          new(list, pseudonodes: pseudo, node_sids: node_sids, adj_sids: adj_sids, pairs: pair(list, stubs))
+          new(list, pseudonodes: pseudo, node_sids: node_sids, adj_sids: adj_sids, pairs: pair(list, stubs),
+                    directed: !algorithm.nil?)
         end
 
         # The other direction of each parallel point-to-point link: the
@@ -177,11 +184,27 @@ module OSPFv2
         # SR router's Node-SID from the label table, the Adj-SIDs others
         # send, and ours from the instance itself, which may be newer than
         # our LSAs.
-        def self.from_instance(instance, area)
+        #
+        # With +algorithm+ N, not 0: N's graph, built with the
+        # Spf::Algorithm N's tree was (Instance#flex_calculations), and
+        # each router's Node-SID for N (docs/design/ti-lfa-flex-algo.md,
+        # rules 1 and 2). The Adj-SIDs are algorithm 0's, B clear, which
+        # RFC 9855 section 8 allows; only N's edges have one to give, so
+        # a pruned link's is never used (RFC 9350 section 14.1).
+        #
+        # +calculation+: N's Spf::Algorithm to use instead, as the LSDB has
+        # it now (Instance#flex_now), to check a held backup.
+        def self.from_instance(instance, area, algorithm: 0, calculation: nil)
           a = instance.areas[area] or return new([])
           lsas = a.lsdb.live
-          node_sids = (instance.sr_labels&.nodes || {}).each_value.select { _1.area == Addr.to_s(area) && _1.index }
-                                                       .to_h { [[:router, Addr.to_i(_1.router_id)], _1.index] }
+          calc = nil
+          unless algorithm.zero?
+            calc = calculation || instance.flex_calculations[[area, algorithm]] or return new([], directed: true)
+          end
+          labels = instance.sr_labels
+          node_sids = (labels&.nodes || {}).each_value.select { _1.area == Addr.to_s(area) }.filter_map do |n|
+            i = labels.node_index(n.router_id, area, algorithm) and [[:router, Addr.to_i(n.router_id)], i]
+          end.to_h
           adj = read_adj_sids(instance.extended_links(a), lsas)
           me = [:router, instance.router_id]
           adj.delete_if { |(from, _, _), _| from == me }
@@ -189,7 +212,7 @@ module OSPFv2
             i = instance.interfaces[ifname] or next
             adj[[me, [:router, rid], i.p2p? ? i.address : nil]] = label
           end
-          from_area(lsas, node_sids: node_sids, adj_sids: adj)
+          from_area(lsas, node_sids: node_sids, adj_sids: adj, algorithm: calc)
         end
 
         def nodes = (@edges.keys + @incoming.keys).uniq

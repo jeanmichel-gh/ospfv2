@@ -115,15 +115,18 @@ class TestCoreFlexAlgoLabels < Test::Unit::TestCase
     assert_match(/algorithm 128: the Prefix-SID of 2\.2\.2\.2\/32, already algorithm 0's/, f[:detail])
   end
 
-  # TI-LFA per algorithm waits (step 10): a flex-algo label takes no
-  # backup, algorithm 0's does.
-  def test_no_backup_for_an_algorithm_label
+  # TI-LFA per algorithm (docs/design/ti-lfa-flex-algo.md): a label of
+  # 128 has its own backup, on 128's graph. Against a to b, algorithm 0
+  # repairs b's label by c and d; 128 cannot, since b to d is red.
+  # d's label of 128 leaves by eth1, so eth0 has nothing for it.
+  def test_a_backup_per_algorithm
     converge
     @a.ti_lfa = { interfaces: { 'eth0' => :link } }
     backups = @a.ti_lfa_backups.labels
-    assert backups.key?(16_004)
+    assert_instance_of TiLfa::Backups::Backup, backups[16_002]
+    assert_equal [false, :no_path], [backups[16_102].protected?, backups[16_102].reason]
     refute backups.key?(16_104)
-    refute backups.key?(16_102)
+    assert_equal [0, 128], @a.ti_lfa_backups.summaries.map(&:algorithm)
   end
 
   # docs/design/flex-algo.md, "8. Time": 128's tree is computed on the
