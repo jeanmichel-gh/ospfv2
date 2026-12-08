@@ -1,8 +1,8 @@
 # TI-LFA step 9: holding the repair, and label routes in the kernel
 
-Status: a draft for the owner's approval, revised after the owner's
-review of 2026-12-08 (the last section). No code until it is
-approved. The owner said "both" on 2026-12-08: holding the alternate,
+Status: 9a approved by the owner, 2026-12-08. 9b and 9c wait for the
+owner's approval of this revision, after the owner's second review of
+2026-12-08 (the last section). No code for 9b or 9c until then. The owner said "both" on 2026-12-08: holding the alternate,
 and a label route's backup in the kernel. Step 9 of
 `docs/design/ti-lfa.md`.
 
@@ -94,8 +94,11 @@ a third as a host sending frames.
 | The same, toB1 without carrier | 0 on toB1, 202 on toB2: the kernel marks the next hop `linkdown` and skips it |
 | An IP route at metric 20 and its backup at 120, toB1 without carrier, `ignore_routes_with_linkdown` | the primary marked `dead linkdown`; local and forwarded lookups take the backup |
 | 1000 label routes replaced through ospfd's `Fib::Netlink`, one request each, three runs | 12.7, 9.5, 7.3 ms |
-| The same 1000 in one batch, two datagrams, one ack asked | 0.6, 2.0, 0.6 ms |
-| 5000 label routes, one by one / batched | 55.2, 42.6, 47.0 ms / 5.0, 3.3, 2.5 ms |
+| The same 1000 in one batch, two datagrams, one ack asked for the batch (the first probe) | 0.6, 2.0, 0.6 ms |
+| 5000 label routes, one by one / batched with one ack | 55.2, 42.6, 47.0 ms / 5.0, 3.3, 2.5 ms |
+| 5000 in six datagrams sent at once, an ack asked for each message | `recvfrom` failed with ENOBUFS: the replies overran the socket's receive buffer |
+| An ack asked for each message, each datagram's replies read before the next is sent: 1000 label routes, one by one / batched, three runs | 7.3, 7.4, 7.2 ms / 2.5, 2.7, 2.6 ms |
+| The same, 5000 label routes | 37.4, 36.2, 37.6 ms / 11.5, 12.5, 11.6 ms |
 | 10000 IP routes on one nexthop group, moved by one `ip nexthop replace` | 5.1, 6.7, 4.9 ms, of which a fork and exec cost 0.6 to 0.9 ms |
 
 Not measured here: IP routes replaced one by one through ospfd's
@@ -108,7 +111,12 @@ What follows from it:
   objects. Two next hops are load sharing, so the backup would carry
   traffic before any failure.
 - **ospfd's swap is the cost to cut.** One request per label route
-  costs 7 to 13 ms per thousand. A batch costs about a tenth of that.
+  costs 7 to 13 ms per thousand. A batch with an ack per message, its
+  replies drained per datagram, costs about a third of that. The first
+  probe's tenth asked one ack for the whole batch, which 9c will not
+  do (below). These are probe numbers; 9c measures its own code.
+- **Replies must be drained as they come.** An ack per message, sent
+  all at once, overran the receive buffer at 5000 messages.
 
 ## Part A: holding the repair
 
@@ -188,26 +196,44 @@ since may have made wrong.
   as RFC 8333 section 5.4 says: "the RIB/FIB SHOULD be updated as part
   of the new convergence event". Until it runs, each held route is
   checked, as held backups are (`ti-lfa-held-backups.md`):
-  - its repair is still valid (its interface up, its first hop not
-    failed; for a flexible algorithm, rule 5 of `ti-lfa-flex-algo.md`
-    passes): it stays on the repair;
-  - its repair is not valid, and the route has a primary from the last
-    SPF run whose next hops are all alive: that primary;
-  - neither: the route is withdrawn from the kernel. For a flexible
-    algorithm's label route this is rule 5's withdrawal, unchanged.
+  1. a flexible algorithm's label route whose repair rule 5 of
+     `ti-lfa-flex-algo.md` drops is withdrawn. Rule 5's withdrawal
+     comes first: no fallback is tried for it;
+  2. a repair still valid (its interface up, its first hop not failed)
+     stays: the route stays on it;
+  3. a repair not valid, and a **safe fallback**: the route takes it
+     (below);
+  4. neither: the route is withdrawn from the kernel until a fresh SPF
+     run gives it routes.
+
+  A safe fallback is a next hop known not to send the traffic back to
+  us. It is one of:
+  - a next hop the route had before the failure and still has, alive:
+    an equal-cost survivor, which was forwarding the traffic already;
+  - a next hop of the staged primary that passed the loop-free check of
+    "Which routes" (RFC 5286 Inequality 1 on the previous SPF's
+    database), alive.
+
+  A next hop being alive is not enough. In Figure 5, N2 is up and
+  still sends D's traffic back to S until N2 converges; it failed the
+  loop-free check, so it is never a fallback, and the staged primary
+  through it is never one either.
 
   When that SPF runs, its routes go to the kernel as today. Whether
   they are held again is decided afresh: a second failure is not a
   single local failure, so no hold.
 - **The repair alone fails** (its interface or first hop goes, or rule
-  5 drops it), with no other change yet: the same three checks, for
+  5 drops it), with no other change yet: the same four checks, for
   that route. The failure will change LSAs and trigger SPF; the other
   held routes follow the rule above when it does.
 
-The case the review named: a second failure takes down the first hop
-of a staged primary. The staged primary is dropped; the route stays on
-its repair if the repair survives, else on a live primary, else is
-withdrawn, until the SPF run for the new topology.
+The case the first review named: a second failure takes down the
+first hop of a staged primary. The staged primary is dropped; the
+route stays on its repair if the repair survives, else on a safe
+fallback, else is withdrawn, until the SPF run for the new topology.
+The case the second review named: in Figure 5 the repair through N1
+fails while N2 is up and still routes D through S. N2 is no safe
+fallback, so D's routes are withdrawn until SPF runs.
 
 The adjacency coming back is an LSA change: the hold ends that way.
 Link-up is never held (RFC 8333 section 8).
@@ -268,8 +294,9 @@ The measurements leave four options.
 
 1. **A batched swap (the deliverable).** At detection, and at a hold's
    end, the FIB manager sends every label route of the change as one
-   batch. 1000 label routes went in 0.6 to 2.0 ms against 7 to 13 ms.
-   How a batch that is not wholly applied is recovered is below.
+   batch. In the probe, with an ack per message, 1000 label routes went
+   in 2.5 to 2.7 ms against 7.2 to 7.4 ms one by one. How a batch that
+   is not wholly applied is recovered is below.
 2. **Nexthop objects for IP routes.** The kernel already takes IP
    backups on carrier alone. Nexthop objects would make ospfd's own
    moves faster: BFD Down, the dead interval, the end of a hold. One
@@ -315,10 +342,23 @@ So:
   and runs `sync` against the routes it wants now, not the ones of the
   batch. That is the same resynchronisation `reconcile` does every 60
   s, done at once.
-- **The batch's size.** Replies to a batch of N messages are N acks.
-  The receive buffer is sized for them, or the batch is split into
-  chunks that each wait for their replies, so a full buffer is the
-  exception, not the rule. The bound is measured in 9c.
+- **Chunks, their replies drained.** Replies to a batch of N messages
+  are N acks. Sent all at once, 5000 overran the receive buffer
+  (measured above). So a batch goes as datagrams of at most 60 KB, and
+  each datagram's replies are read before the next is sent. ENOBUFS is
+  then the exception, and is handled as an uncertain batch.
+- **The read-back has a deadline too.** `dump_labels` reads until the
+  kernel's NLMSG_DONE. It gets the same bound as the acks (one second),
+  and an ENOBUFS during it counts as a failure. A read-back that does
+  not finish leaves the batch's entries uncertain. The manager then
+  sends every label route it wants as a replace (a replace of a route
+  already right changes nothing), and logs it. Deletes wait: a label
+  route the manager is not sure it put there is not deleted until a
+  read-back completes. The read-back is tried again on the retry timer
+  (5 s), and `reconcile` every 60 s, until one completes.
+- **Timing.** 9c measures its own batch, with an ack per message and
+  the replies drained, against one by one, before and after; the probe
+  numbers above are not its measure.
 
 ## Tests
 
@@ -339,13 +379,20 @@ So:
     takes out the staged primary's first hop: the route stays on its
     repair, or is withdrawn when the repair died too, until the next
     SPF run, whose routes then go in. A flexible algorithm's held label
-    route whose repair rule 5 drops is withdrawn, as rule 5 says.
+    route whose repair rule 5 drops is withdrawn, as rule 5 says, even
+    when a safe fallback exists.
+  - **The repair fails, N2 alive.** In Figure 5, during the hold, S's
+    link to N1 goes, while N2 is up and its route to D still goes
+    through S. D's IP and label routes are withdrawn, not sent to N2,
+    until S's next SPF run. With an equal-cost survivor instead (a
+    variant with two links S to N1), the route takes the survivor.
   - A route whose new primary was loop-free before is not held: a
     variant where N2's metric to D makes it loop-free.
   - Two failures in one SPF window: no hold.
   - Each rule broken once must fail its test: the loop-free check left
     out; the unrelated change ignored; a staged primary installed on a
-    second failure; refreshes counted as changes.
+    second failure; refreshes counted as changes; a live next hop taken
+    as a fallback without the loop-free check.
 - **The batch.** On a fake netlink socket, then in namespaces:
   - 1000 label routes swapped in one batch, read back;
   - a failed replacement between successful ones (a next hop on an
@@ -354,7 +401,13 @@ So:
   - a missing completion reply (the fake socket withholds the last
     ack): the manager reads the label table back and syncs, and its
     installed state matches the kernel's;
-  - a failed send after an earlier datagram went: the same.
+  - a failed send after an earlier datagram went: the same;
+  - ENOBUFS on a receive: the same;
+  - a missing dump completion (the fake socket withholds NLMSG_DONE of
+    the read-back): after the deadline the manager replaces every label
+    route it wants, deletes nothing it is unsure of, logs it, and reads
+    back again on the retry timer; once a read-back completes, its
+    installed state matches the kernel's.
 - **The micro-loop in namespaces, 9a.** Figure 5 on real routers
   (`TiLfaLab`), a flow from a host behind N2 to D, every 10 ms. Proof
   of a loop, not only loss:
@@ -499,3 +552,39 @@ reading the kernel back, not by guessing. And a bug found while
 checking finding 2, not fixed here: `Fib::Netlink#collect` waits on
 `recv` with no timeout, so a reply that never comes would block the
 event loop today, batch or not. 9c bounds it.
+
+## From the owner's second review, 2026-12-08
+
+The owner reviewed this design at 3840d5c, approved 9a, and asked for
+two clarifications before approving 9b and 9c. Each was read against
+the RFCs and the code first.
+
+1. **9b, which primary may be a fallback.** Agreed. The revision let a
+   route fall back to "a primary from the last SPF run whose next hops
+   are all alive". For a held route that is the staged primary, and in
+   RFC 5286's Figure 5 its first hop N2 is alive while still sending
+   the traffic back to S: section 4.1's whole point. Now a fallback
+   must be safe: an equal-cost next hop the route had before the
+   failure, or a new next hop that passed the loop-free check. Else
+   the route is withdrawn until a fresh SPF run. Rule 5's withdrawal
+   comes first. A test with the repair failing while N2 still routes
+   through S is added.
+2. **9c, bound the recovery, and measure the real batch.** Agreed on
+   both. `dump_labels` reads until NLMSG_DONE with the same unbounded
+   `recv` as `collect`, so a read-back could hang as an ack could. It
+   now has the same deadline, and what follows a read-back that does
+   not finish is defined: replace all wanted, delete nothing uncertain,
+   read back again. A test withholds the dump's completion. On the
+   timing: the 0.6 to 2.0 ms was the one-ack probe. This session
+   re-ran the probe with an ack per message, the design's batch:
+   - sent all at once, 5000 messages overran the receive buffer
+     (ENOBUFS), the failure the first review predicted, now measured;
+   - with each datagram's replies drained before the next send, 1000
+     label routes took 2.5 to 2.7 ms against 7.2 to 7.4 ms one by one,
+     and 5000 took 11.5 to 12.5 ms against 36.2 to 37.6 ms.
+
+   So the batch saves about two thirds, not nine tenths, and it must
+   drain replies per datagram. The design now says both. 9c still
+   measures its own code before and after, as the review asks.
+
+Nothing in this review is disputed.

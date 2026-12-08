@@ -1214,9 +1214,10 @@ Later, each after the lab, each its own pull request:
 9. **Holding the alternate** (RFC 5286 section 4.1, RFC 8333's local
    convergence delay), if a lab shows a micro-loop, as isis #177's did.
    The batched label swap and nexthop objects belong here, as isis
-   #177 recommends. Its design: `docs/design/ti-lfa-hold.md`, a draft
-   for the owner's approval, revised after the owner's review of
-   2026-12-08. Its part B is faster daemon-driven MPLS failover, a
+   #177 recommends. Its design: `docs/design/ti-lfa-hold.md`. 9a,
+   measuring the micro-loop, approved by the owner on 2026-12-08; 9b,
+   the hold, and 9c, the batch, wait for the owner's approval of its
+   revision after the second review. Its part B is faster daemon-driven MPLS failover, a
    batched label swap. **Open:** a backup for a label route that the
    kernel holds and takes alone, as it does an IP route's. Linux 7.0
    has nowhere to put one: no metric, no nexthop objects for label
