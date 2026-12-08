@@ -69,12 +69,22 @@ graph from `Calculation#links` run with N's `Spf::Algorithm`, the same
 one `Instance#flex_trees` uses. So the nodes, the links and the
 metrics are N's, by one code path:
 
+- **The edges are SPF's, as SPF gives them.** The graph takes each
+  directed edge `Calculation#links` returns, `[from, to, cost, link]`,
+  as one edge from `from` to `to` at that cost. It adds no rule of its
+  own, and drops nothing more. A link is pruned as its originator
+  advertises it (RFC 9350 section 13), so one direction can be pruned
+  and the other kept: with the delay metric, a link whose delay only
+  one end advertises is kept in that end's direction and pruned
+  (`no_metric`) in the other. The two-way check stays on the unpruned
+  router-LSAs, as in N's tree (`flex-algo.md`, "Calculation").
 - A router that does not take part in N is not a node.
-- A link pruned by N's rules is not an edge, in either direction.
-- The metric is N's: IGP, min delay or TE metric (`flex-algo.md`,
-  "Calculation").
+- The metric is N's: IGP, min delay or TE metric, per direction.
 - A network vertex stays, with its zero-cost links to the routers that
   take part, as in N's tree.
+
+So N's tree and N's repairs agree on every edge, and on its direction,
+by construction. A test holds them to it (below).
 
 The post-convergence tree, P-space and Q-space are all on this graph
 (RFC 9855 section 8).
@@ -112,13 +122,50 @@ keeps it until SPF moves it, as algorithm 0's does. Held backups
 (`ti-lfa-held-backups.md`, `ti-lfa-lsdb-first.md`) are kept per
 algorithm.
 
+### 5. A held backup and N's constraints
+
+A held backup was computed on an earlier graph of N. While it is held,
+N can change under it without its number changing: another FAD wins,
+ospfd stops taking part, a router stops taking part, or a link's
+attributes change so that N prunes it. A held backup that kept pushing
+the Adj-SID of a link N now prunes would break RFC 9350 section 14.1's
+"MUST NOT use an Adjacency SID that belongs to a link that has been
+pruned".
+
+So each computation checks every held backup of N, cached or being
+taken as a repair, against N as it is now:
+
+- **N itself.** The held backup records N's winning FAD (its
+  originator and its content) and that ospfd took part. If either
+  changed, every held backup of N is dropped.
+- **Its segments.** Each Adj-SID it pushes must be an edge of N's
+  current graph, in the direction it is used, with the same link key.
+  Each router whose Node-SID it pushes must still take part in N and
+  still have a Node-SID for N, with the same index. Its first hop's
+  link must still be an edge.
+
+A held backup that fails is dropped:
+
+- Its route becomes `unprotected`, reason `constraints_changed`, a new
+  value (additive).
+- If it was being taken, the repair leaves `#label_repairs`, and the
+  label route goes back to what SPF last gave it. The change that
+  dropped it is an LSA change, so SPF is already scheduled, and moves
+  the route when it runs.
+- It is not computed again from the current graph: that graph is the
+  one that made the interface not computed (a failed adjacency, or the
+  LSDB showing the failure first), and the backup was held because of
+  it.
+
+Algorithm 0's held backups keep today's rule (open question 7).
+
 A label route has no backup in the kernel before the failure: Linux's
 MPLS routes have no metric, so there is no second route to fall back
 to (`ti-lfa.md`, "The data plane"). With ospfd stopped, N's traffic
 through a dead link is dropped until ospfd runs. This is so for
 algorithm 0's label routes today.
 
-### 5. What it costs
+### 6. What it costs
 
 One graph and one set of trees per algorithm and area. ospfd takes part
 in at most a few algorithms; each costs what algorithm 0's does.
@@ -137,6 +184,8 @@ Additive only.
 - `ospf-cli`: `show ospf backup coverage` gains an algorithm column,
   in the Junos and IOS forms. `show ospf backup spf` names the
   algorithm on a label's backup.
+- `unprotected` gains the reason `constraints_changed` (rule 5), in
+  `show.ti_lfa`'s counts and on a route's or label's row.
 - The README's API and event tables say so.
 
 ## Tests
@@ -161,6 +210,10 @@ algorithm 0's repair beside it when it differs:
   `no_path`.
 - `ti_lfa_fa_broadcast`: the protected link is a broadcast network, in
   N, with node protection; one router on it does not take part.
+- `ti_lfa_fa_one_way`: N uses the delay metric, and one link's delay
+  is advertised by one end only. N keeps it in that end's direction
+  and prunes it in the other. The repair uses it only in the direction
+  N keeps, where algorithm 0's uses it in both.
 
 ### Unit tests
 
@@ -169,22 +222,48 @@ algorithm 0's repair beside it when it differs:
   catalog. Each rule is broken once and its entries must fail: N's
   graph replaced by algorithm 0's; algorithm 0's Node-SIDs used for N;
   a pruned link's Adj-SID allowed.
+- **The edges.** On each catalog topology, N's TI-LFA graph has
+  exactly the directed edges and costs `Calculation#links` gives for
+  N, no more and no fewer. `ti_lfa_fa_one_way` is the case where the
+  two directions differ.
 - **The property**, flex-algo step 5's: a FAD with metric type 0 and no
   constraints, every router taking part, gives N's label routes the
-  same backups as algorithm 0's, on the 300 random topologies.
+  same protection as algorithm 0's, on the 300 random topologies. What
+  is compared is the decision (protected, ECMP, or the reason it is
+  not) and the segments read back as identities, `[:adj, X, Y]` and
+  `[:node, X]`, never the labels: N's Prefix-SIDs differ from
+  algorithm 0's even on the same path.
 - A failure on the fake clock: BFD Down, then carrier loss. N's label
   routes take their repairs in `#label_repairs`, and lose them when SPF
   moves them.
+- **A held backup losing its constraints.** BFD Down on the protected
+  link, SPF in its long wait, N's backup held and taken. Then the link
+  of the Adj-SID it pushes gets a color N excludes, at its originator.
+  After the next computation, no repair or backup of N pushes that
+  Adj-SID, the route is `constraints_changed`, and `#label_repairs`
+  has no entry for it. The same with the winning FAD replaced by one
+  with another metric type. Each is broken once: with the check left
+  out, the Adj-SID is still pushed.
 
 ### In namespaces
 
 - **The catalog on real routers.** `TiLfaLab`, ospfd at every node,
   runs the new entries, as step 5a ran algorithm 0's. N's label routes
   in the PLR's kernel are read, not computed.
-- **The packets at the PLR.** `kernel_ti_lfa_test.rb` sends a packet
-  with N's label for the destination while ospfd runs and the
-  protected link loses carrier. It is captured at the repair's first
-  hop with N's repair stack. This is the forwarding claim of step 8.
+- **The packets at the PLR.** This is the forwarding claim of step 8,
+  so it must tell the repair taken at detection from SPF's
+  convergence. The PLR runs ospfd with RFC 8405's delays held long, a
+  test-only option of the core runner (initial delay 30 s), so SPF
+  cannot move a route during the test; detection and the FIB still
+  run. The protected link loses carrier. Then:
+  - the PLR's `show.spf` says SPF is pending, not run;
+  - the PLR's label route for N's label of the destination has the
+    repair's next hop and stack;
+  - a packet with that label, sent into the PLR, reaches the
+    destination: an ICMP echo request counted by the destination's
+    kernel (`Icmp: InEchos`), as the lab counts them;
+  - and it is captured at the repair's first hop with N's repair
+    stack, label for label.
 
 ### The container lab
 
@@ -210,13 +289,15 @@ FRR's work in three places. For step 8:
 
 ## Pull requests
 
-- **8a. The computation.** The graph per algorithm, Node-SIDs per
-  algorithm, the backups of N's label routes, `show.ti_lfa`,
+- **8a. The computation.** The graph per algorithm from SPF's directed
+  edges, Node-SIDs per algorithm, the backups of N's label routes, the
+  check of held backups against N (rule 5), `show.ti_lfa`,
   `show.labels`, the event, ospf-cli, the README. The catalog entries,
-  their unit tests, the sabotages and the property.
+  their unit tests, the edge test, the sabotages and the property.
 - **8b. Forwarding.** N's label routes in `#label_repairs` on a
-  failure, with held backups. The catalog in namespaces, and the
-  packets at the PLR.
+  failure, with held backups. The core runner's option to hold SPF.
+  The catalog in namespaces, and the packets at the PLR, delivered
+  while SPF is pending.
 - **8c. FRR.** Skipped, above. Nothing to build until an FRR release
   has flex-algo in ospfd.
 
@@ -248,3 +329,9 @@ Each has a recommended answer.
    when it is built? *Recommended: yes.* Adding N to
    `ospf-tilfa` would prune FRR's f1, which cannot take part, and
    every repair of r1's goes through f1: N's would all be `no_path`.
+7. **Algorithm 0's held backups.** Should the segment check of rule 5
+   apply to algorithm 0's held backups too? A held backup of algorithm
+   0 can push the Adj-SID of a link that went away while it was held.
+   *Recommended: not in step 8.* It changes algorithm 0's behaviour,
+   which steps 1 to 7 hold, and deserves its own note and tests. A
+   follow-up after 8a.
