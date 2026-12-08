@@ -304,10 +304,14 @@ of them omitted, on the same day. The lab scripts replace a lab you
 are running; start yours again afterwards. CI runs every tier, in
 `.github/workflows/ci.yml`; a draft pull request runs the unit tests
 only, and the rest once it is marked ready. TI-LFA's tests on real routers
-run in `interop-ti-lfa`, four runners side by side (each file's
-`test_core_` half and FRR's half), since in `interop-frr` they took 15
-of its 20 min (2026-12-08); `test/unit/ci_ti_lfa_test.rb` holds the
-parts so that every test runs in one.
+run in `interop-ti-lfa`, three runners side by side: each file's
+`test_core_` tests, ospfd alone, and the mixed ones, FRR as a bystander
+or the ABR with ospfd the PLR. In `interop-frr` they took 15 of its 20
+min (2026-12-08). FRR as the PLR (`test_frr_ti_lfa_*`, held to what FRR
+10.5.1 did) runs only in `interop-ti-lfa-weekly`, on Mondays at 05:00
+UTC and by hand, as routescope's `protocol-conventions.md` amendment 1's
+stage 4 allows (the owner's decision, 2026-12-08).
+`test/unit/ci_ti_lfa_test.rb` holds every test to exactly one part.
 
 **AppArmor confines FRR's ospfd on newer Ubuntu.** Ubuntu's `apparmor`
 package ships `/etc/apparmor.d/ospfd` (26.04 does, 24.04 does not). It
