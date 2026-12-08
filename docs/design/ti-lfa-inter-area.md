@@ -237,6 +237,27 @@ steps 4a and 4b did.
     (4b), are now `no_path`: the protected link is the PLR's only link.
 - **7b.** The namespace lab in two areas, with FRR, and the packets at
   the PLR.
+
+  As built:
+  - `test/support/ti_lfa_area_lab.rb`, `TiLfaAreaLab`: `TiLfaLab` with
+    an area per link, on `Fault::TI_LFA_AREAS`. A stub is a dummy
+    interface. Externals, their forwarding address and the virtual link
+    are the core runner's. FRR may be any system with no externals.
+  - `test/integration/frr_ti_lfa_areas_test.rb`. The core at every
+    system is held to each entry, as the unit tests hold it. FRR is
+    the PLR in every entry, and the ABR B in `ti_lfa_ia_one_abr` and
+    `ti_lfa_ext_type4`; its answers are recorded on 10.5.1, from CI.
+    As the PLR it has no backup on any entry: its TI-LFA runs on each
+    area's own SPF table, which its inter-area and external routes
+    never reach. As the ABR it gives no Node-SID in area 1, so the
+    core's repair toward it is `no_sid`.
+  - `kernel_ti_lfa_test.rb` sends the packets to `ti_lfa_ia_one_abr`'s
+    route too. During the repair an IP packet reaches C with B's
+    Node-SID, then D's label in B's SRGB, TTL 63. The Prefix-SID packet
+    is dropped, the gap 5c found: a label route has no backup.
+  - Measured on ospflab, 2026-12-08: the core's half, 11 tests in
+    161 s; the packets, 2 tests in 31 s. Leaving out E's Node-SID
+    failed both.
 - **7c.** Only if open question 3 is yes: `ospf-tilfa` gains a second
   area, and its gate a case.
 

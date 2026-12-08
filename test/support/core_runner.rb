@@ -18,8 +18,8 @@
 # "virtual_links": [{"neighbor": "2.2.2.2", "transit_area": "0.0.0.1"}] sets
 # up virtual links.
 #
-# "externals": [{"prefix": "203.0.113.0/24", "metric": 7, "type": 1, "tag": 9}]
-# are advertised as AS-external-LSAs.
+# "externals": [{"prefix": "203.0.113.0/24", "metric": 7, "type": 1, "tag": 9,
+# "forwarding": "192.0.2.5"}] are advertised as AS-external-LSAs.
 #
 # "opaque": true turns on opaque LSAs (RFC 5250), and "opaque_lsas":
 # [{"type": 10, "area": "0.0.0.0", "opaque_type": 4, "opaque_id": 0,
@@ -31,8 +31,8 @@
 #
 # "ti_lfa": {"interfaces": {"toF": "link", "toN": "node"}} turns on TI-LFA
 # on those interfaces (docs/design/ti-lfa.md); STATE's ti_lfa gives each
-# route's backup by prefix: its interface, gateway, labels top first, case
-# and fallback; or {"ecmp": true}; or {"unprotected": reason}.
+# route's backup by prefix: its interface, gateway, labels top first, case,
+# fallback, and the exit of an inter-area or external route; or {"ecmp": true}; or {"unprotected": reason}.
 #
 # With "fib": true the routes go into the namespace's kernel table over
 # netlink (protocol 89, main table), and SIGTERM withdraws them; with
@@ -40,7 +40,7 @@
 # sysctls are the caller's: net.mpls.platform_labels, MPLS input,
 # ignore_routes_with_linkdown (Daemon::System#mpls and #ti_lfa).
 #
-# STATE holds neighbors, LSDB keys, packet counters, the routing table,
+# STATE holds neighbors, virtual links and whether each is full, LSDB keys, packet counters, the routing table,
 # and every LSA in hex (lsas: {area: [hex]}, externals: [hex]) so a test
 # can rerun SPF on the same database from another router's point of view.
 #
@@ -115,7 +115,7 @@ if config[:externals]
   ext = config[:externals].map do |e|
     ip, len = e.fetch(:prefix).split('/')
     { prefix: OSPFv2::Core::Addr.to_i(ip), prefix_len: len.to_i, metric: e[:metric] || 20, type: e[:type] || 2,
-      tag: e[:tag] || 0 }
+      tag: e[:tag] || 0, forwarding: e[:forwarding] ? OSPFv2::Core::Addr.to_i(e[:forwarding]) : 0 }
   end
   loop_.call { router.externals = ext }
 end
@@ -136,6 +136,9 @@ until stop
   state = loop_.call do
     {
       neighbors: router.neighbor_summaries.map { |n| n.slice(:router_id, :address, :state, :opaque) },
+      virtual_links: router.virtual_links.values.map do |v|
+        { neighbor_id: OSPFv2::Core::Addr.to_s(v.neighbor_id), full: v.full_neighbors.any? }
+      end,
       lsdb: router.database.map { |_, l| [l.type, OSPFv2::Core::Addr.to_s(l.ls_id), OSPFv2::Core::Addr.to_s(l.advr)] }.sort,
       stats: router.interfaces.values.to_h { |i| [i.name, i.stats] },
       routes: router.routes.values.to_h do |r|
@@ -163,7 +166,8 @@ until stop
         v = case b
             when OSPFv2::Core::TiLfa::Backups::Backup
               { interface: b.interface, gateway: OSPFv2::Core::Addr.to_s(b.gateway), labels: b.labels,
-                case: b.repair.case.to_s, fallback: b.fallback ? true : nil }.compact
+                case: b.repair.case.to_s, fallback: b.fallback ? true : nil,
+                exit: b.exit && OSPFv2::Core::Addr.to_s(b.exit[1]) }.compact
             when OSPFv2::Core::TiLfa::Backups::Ecmp then { ecmp: true }
             else { unprotected: b.reason.to_s }
             end

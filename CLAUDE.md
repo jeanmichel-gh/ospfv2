@@ -123,7 +123,9 @@ test/unit/           unit tests, roughly by source folder
 test/integration/    two simulators over the in-memory segment, and the
                      FRR interop tests in network namespaces
 test/support/        the FRR namespace harness, ti_lfa_lab.rb (TI-LFA's
-                     catalog in namespaces, ospfd or FRR), frames.rb (raw
+                     catalog in namespaces, ospfd or FRR),
+                     ti_lfa_area_lab.rb (its inter-area entries, an
+                     area per link), frames.rb (raw
                      Ethernet frames sent and captured), netlink probe, and
                      routescope_vocabulary.rb: what routescope reads from ospfd
 test/lab/            the lab tests, in shell: compose, clab, srl, bgp, bfd, sr,
@@ -289,6 +291,7 @@ bundle exec ruby -Ilib -Itest test/unit/core/spf_test.rb   # one file
 sudo -E env "PATH=$PATH" OSPFV2_FRR=1 bundle exec ruby -Ilib -Itest test/integration/frr_interop_test.rb
 sudo -E env "PATH=$PATH" bundle exec ruby -Ilib -Itest test/integration/kernel_backup_test.rb   # a TI-LFA backup taken on carrier loss, and ospfd hearing it; root, mpls_iptunnel
 sudo -E env "PATH=$PATH" OSPFV2_FRR=1 bundle exec ruby -Ilib -Itest test/integration/frr_ti_lfa_test.rb   # TI-LFA's catalog on real routers in namespaces; root, minutes
+sudo -E env "PATH=$PATH" OSPFV2_FRR=1 bundle exec ruby -Ilib -Itest test/integration/frr_ti_lfa_areas_test.rb   # its inter-area entries, in two areas; root, minutes
 sudo -E env "PATH=$PATH" OSPFV2_FRR=1 bundle exec ruby -Ilib -Itest test/integration/kernel_ti_lfa_test.rb   # the packets at the PLR during a repair; root, mpls_iptunnel
 test/lab/lab_test.sh                         # the compose lab end to end; Docker, minutes
 test/lab/bfd_test.sh                         # the BFD interop lab with FRR, and its gate; containerlab
@@ -549,8 +552,8 @@ through RFC 8405's long delay. And on BFD Down or the dead interval it
 takes the repair at once, IP and label routes
 (`docs/design/ti-lfa-repair-on-detection.md`). Steps 7 to 9 are
 next, each its own pull request: inter-area and external routes (designed
-in `docs/design/ti-lfa-inter-area.md`, approved; 7a, the computation, in
-its pull request), per algorithm, holding the alternate. It ports isisd's graph and computation, reads
+in `docs/design/ti-lfa-inter-area.md`, approved; 7a, the computation, built
+(#110); 7b, the namespace lab in two areas, in its pull request), per algorithm, holding the alternate. It ports isisd's graph and computation, reads
 OSPF's areas, network vertices and extended link Adj-SIDs, and installs
 IP backups in the kernel as isisd does. It holds flex-algo's step 10,
 TI-LFA per algorithm. FRR 10.7.1's ospfd, measured there, gives repair
