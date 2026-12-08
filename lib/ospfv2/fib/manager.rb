@@ -247,14 +247,20 @@ module OSPFv2
       def wanted
         return {} unless @instance
         sr = @labels_on && @instance.respond_to?(:sr_labels) ? @instance.sr_labels : nil
-        backups = @backups_on && @instance.respond_to?(:ti_lfa_backups) ? @instance.ti_lfa_backups&.routes : nil
+        ti = @instance.respond_to?(:ti_lfa_backups) ? @instance.ti_lfa_backups : nil
+        backups = @backups_on ? ti&.routes : nil
         out = {}
         @instance.routes.each_value do |r|
           next if r.next_hops.empty? || r.next_hops.any? { |h| h.gateway.nil? }
-          hops = r.next_hops.map do |h|
+          hops = (ti&.surviving&.[](r.dest_s) || r.next_hops).map do |h|
             label = sr&.out_label(r.dest_s, h)
             [h.interface, h.gateway, label == IMPLICIT_NULL ? nil : label]
           end
+          # A failure TI-LFA repairs: the route takes its backup's next hop
+          # and labels now, at its own metric, until SPF moves it
+          # (docs/design/ti-lfa-repair-on-detection.md).
+          rep = ti&.repairs&.[](r.dest_s)
+          hops = [[rep.interface, rep.gateway, rep.labels]] if rep && (rep.labels.empty? || sr)
           f = Route.new(r.prefix, r.prefix_len, hops, @metric)
           out[f.kernel_key] = f
           # A Backup has a next hop; Ecmp and Unprotected have none.
@@ -271,14 +277,21 @@ module OSPFv2
       # next hop looked up again through lo.
       def wanted_labels
         return {} unless @instance && @labels_on && @instance.respond_to?(:sr_labels) && (t = @instance.sr_labels)
+        ti = @instance.respond_to?(:ti_lfa_backups) ? @instance.ti_lfa_backups : nil
         t.entries.values.to_h do |e|
           hops = e.next_hops.map do |h|
             gw = h[:address] && Core::Addr.to_i(h[:address])
             [h[:interface], gw, h[:out_label] == IMPLICIT_NULL ? nil : h[:out_label]]
           end
+          if (live = e.kind == :prefix_sid && e.algorithm.zero? && ti&.surviving&.[](e.fec))
+            keep = live.map { [_1.interface, _1.gateway] }
+            kept = hops.select { |i, g, _| keep.include?([i, g]) }
+            hops = kept unless kept.empty?
+          end
+          hops = [ti.label_repairs[e.label]] if ti&.label_repairs&.key?(e.label)
           hops = [['lo', nil, nil]] if hops.empty?
           [e.label, Label.new(e.label, hops)]
-        end
+        end.merge((ti&.label_repairs || {}).to_h { |label, hop| [label, Label.new(label, [hop])] }) { |_, mine, _| mine }
       end
 
       def apply_label(l, delete: false)

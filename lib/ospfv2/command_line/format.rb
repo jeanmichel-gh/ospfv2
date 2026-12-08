@@ -426,8 +426,13 @@ module OSPFv2
 
       # The kernel metric, when it is not the configured one (a metric
       # change under way, routes held from before a restart). A TI-LFA
-      # backup says so, with the labels it pushes.
+      # backup says so, with the labels it pushes, and a route on its
+      # repair until SPF moves it (docs/design/ti-lfa-repair-on-detection.md).
       def kernel_metric_note(f, r)
+        if r['repair']
+          labels = (r['want'] || r['have'] || []).flat_map { Array(_1['label']) }
+          return ", TI-LFA repair until SPF#{labels.empty? ? '' : ", push #{labels.join('/')}"}"
+        end
         if r['backup']
           labels = (r['have'] || r['want'] || []).flat_map { _1['labels'] || [] }
           return ", TI-LFA backup, kernel metric #{r['metric']}#{labels.empty? ? '' : ", push #{labels.join('/')}"}"

@@ -576,7 +576,16 @@ interface as pending, "no carrier". This is for every interface, with TI-LFA or 
 `show.labels` the same on a Prefix-SID's label route. `show.ti_lfa` gives per area the
 trees, the time, each protected interface's counts, and `kernel`: whether the backups go
 into the kernel. `show.fib` gives each backup route as a row with `backup: true`, its
-next hop's `labels` a list, top first. In ospf-cli: `show ospf backup
+next hop's `labels` a list, top first.
+
+When a TI-LFA interface's neighbor leaves Full while the interface stays up (BFD
+Down, the dead interval), or the interface goes, ospfd takes the repair at once, before
+SPF (RFC 5286 section 4, RFC 9855 section 1): a route that kept another next hop drops
+the failed one, and a route that kept none takes its backup's next hop and labels, its
+Prefix-SID's label route too. It lasts until SPF moves the route.
+`show.routes` and `show.labels` mark that backup `active: true`, `show.fib` the route's
+row `repair: true`, and the `ti_lfa` event says when a repair starts and ends
+(`repair`). ospf-cli says "TI-LFA repair until SPF" on the route's line. In ospf-cli: `show ospf backup
 coverage` and `show ospf backup spf`, or `show ip ospf fast-reroute prefix-summary` and
 `show ip ospf rib`.
 
@@ -700,7 +709,7 @@ time, a level, a kind, a message and, for most kinds, structured `data`:
 | `topology` | After each SPF run, once per area and once for the AS; after a change to our own summaries and externals, which run no SPF | `area` or `scope` (`as`), `run` |
 | `lsa` | One of our LSAs is flushed, or an LSA reaches MaxAge | `change`, `lsa_type`, `ls_id`, `advr`, `seq` |
 | `sr_finding` | An SR finding first appears (`core/validation.rb`) | `finding`, `rfc`, `action` (`ignored` or `no_label`), `area`, `router_id`, `lsa` |
-| `ti_lfa` | What a TI-LFA interface protects changes, or TI-LFA turns on or off | `enabled`, `protecting` (per interface: `area`, `interface`, `neighbor` or `network`, `mode`, `protected`, `ecmp`, `fallback`, `unprotected`) |
+| `ti_lfa` | What a TI-LFA interface protects changes, or TI-LFA turns on or off; or a repair starts or ends | `enabled`, `protecting` (per interface: `area`, `interface`, `neighbor` or `network`, `mode`, `protected`, `ecmp`, `fallback`, `unprotected`, `held`); or `repair` (`interface`, `neighbor`, `reason`, `routes`, or `ended` and `routes`) |
 | `flex_algo` | A flexible algorithm's winner, participation or reason changes | `area`, `algorithm`, `participating`, `winner`, `reason` |
 | `router` | The router starts or stops | `state`, `router_id` |
 | `virtual_link` | A virtual link comes up or goes down | `to`, `neighbor_id`, `cost` |

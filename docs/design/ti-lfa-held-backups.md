@@ -132,6 +132,5 @@ long wait: a loss close to the quiet case, not 428.
   route through it and never takes the backup. The flow moves when SPF
   runs, and in the back-off's long wait that is 5 s: 518 of 800 lost in
   the lab's BFD case, CI run 47815254436, 2026-12-07, against 62 to 67
-  with a quiet back-off. The gate waits for a quiet back-off before that
-  case only. Switching to the backups at BFD Down, before SPF, is a
-  design question for the owner.
+  with a quiet back-off. Fixed by `docs/design/ti-lfa-repair-on-detection.md`:
+  ospfd takes the repair at BFD Down, before SPF.

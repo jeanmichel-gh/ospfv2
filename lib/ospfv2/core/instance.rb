@@ -97,6 +97,11 @@ module OSPFv2
         @ti_lfa_backups = nil
         @ti_lfa_data = nil # the last summaries told in a ti_lfa event
         @ti_lfa_routes = nil # what of the backups the FIB installs, to tell a change
+        # Adjacencies lost while their interface stays up, until the
+        # neighbor is Full again: [interface name, neighbor address] =>
+        # { router_id:, reason:, told: }. TI-LFA repairs the routes still
+        # through one (docs/design/ti-lfa-repair-on-detection.md).
+        @failed_adjacencies = {}
         @sr_found = []     # findings already announced (sr_finding)
         @flex_algo = {}    # area id => { algorithm => row } (FlexAlgo), the last selection
         @flex_definitions = {} # area id => { algorithm => winning Fad }, those ospfd takes part in
@@ -358,6 +363,11 @@ module OSPFv2
       # The backups of the last calculation (TiLfa::Backups), or nil.
       attr_reader :ti_lfa_backups
 
+      # Adjacencies that went from Full and have not come back, until no
+      # route goes through them (end_failures):
+      # [interface name, neighbor address] => { router_id:, reason:, told: }.
+      attr_reader :failed_adjacencies
+
       def ti_lfa=(cfg)
         @ti_lfa = cfg && { interfaces: cfg[:interfaces].dup.freeze,
                            maximum_labels: cfg[:maximum_labels] || TiLfa::MAX_DEPTH }.freeze
@@ -370,12 +380,42 @@ module OSPFv2
       # backup's next hop or labels changed, which the FIB installs.
       def compute_backups
         on = @ti_lfa && @sr_labels && !@ti_lfa[:interfaces].empty?
+        end_failures
         @ti_lfa_backups = on ? TiLfa::Backups.new(self, **@ti_lfa, previous: @ti_lfa_backups).compute : nil
-        routes = @ti_lfa_backups&.installable
+        was = @ti_lfa_backups_repairs || {}
+        routes = @ti_lfa_backups&.forwarding
         changed = routes != @ti_lfa_routes
         @ti_lfa_routes = routes
         announce_ti_lfa
+        announce_repairs(was)
         changed
+      end
+
+      # A failure already announced that no route goes through any more
+      # ends: SPF moved off it, so its interface is computed again, from
+      # the LSDB as it is now. One whose neighbor never comes back to Full
+      # would otherwise keep that interface's backups as they were.
+      def end_failures
+        through = @route_table.routes.each_value.flat_map { |r| r.next_hops.map { [_1.interface, _1.gateway] } }.uniq
+        @failed_adjacencies.delete_if { |key, f| f[:told] && !through.include?(key) }
+      end
+
+      # The ti_lfa event when a failure is repaired, once per failure, and
+      # when the last repair ends: SPF moved the routes.
+      def announce_repairs(was)
+        now = @ti_lfa_backups&.repairs || {}
+        @ti_lfa_backups_repairs = now
+        @failed_adjacencies.each do |(ifname, addr), f|
+          next if f[:told] || !@ti_lfa&.dig(:interfaces)&.key?(ifname) || !@ti_lfa_backups
+          f[:told] = true
+          n = @ti_lfa_backups.repaired_through(ifname, addr)
+          log(:info, @interfaces[ifname], "TI-LFA: repairing #{n} route#{n == 1 ? '' : 's'} after #{f[:reason]} of " \
+                                          "#{Addr.to_s(f[:router_id])} on #{ifname} (RFC 5286 section 4)",
+              kind: :ti_lfa, repair: { interface: ifname, neighbor: Addr.to_s(f[:router_id]), reason: f[:reason], routes: n })
+        end
+        return unless now.empty? && !was.empty?
+        log(:info, nil, "TI-LFA: repair over, SPF moved #{was.size} route#{was.size == 1 ? '' : 's'}",
+            kind: :ti_lfa, repair: { ended: true, routes: was.size })
       end
 
       def announce_ti_lfa
@@ -790,8 +830,9 @@ module OSPFv2
 
       # ---- hooks from interfaces and neighbors ----
 
-      def neighbor_changed(nbr, old, new)
+      def neighbor_changed(nbr, old, new, event = nil)
         nbr.iface.forget(nbr) if new == :down
+        note_adjacency(nbr, old, new, event)
         # A LAN Adj-SID goes to a neighbor at 2-Way or above (Area#sr_links),
         # so crossing 2-Way on a network changes our extended link LSA.
         if !nbr.iface.p2p? && !nbr.iface.virtual? && (Neighbor::RANK[old] >= Neighbor::RANK[:two_way]) !=
@@ -808,6 +849,21 @@ module OSPFv2
                                  from: old.to_s, to: new.to_s })
         end
         @listeners.each { |l| l.call(nbr, old, new) }
+      end
+
+      # An adjacency that leaves Full fails until it is Full again. Routes
+      # through it are repaired at once, not at the next SPF (RFC 5286
+      # section 4; RFC 9855 section 1): BFD Down, the dead interval, a
+      # lost carrier. docs/design/ti-lfa-repair-on-detection.md.
+      def note_adjacency(nbr, old, new, event)
+        return if nbr.iface.virtual?
+        key = [nbr.iface.name, nbr.address]
+        if new == :full
+          @failed_adjacencies.delete(key)
+        elsif old == :full
+          @failed_adjacencies[key] = { router_id: nbr.router_id, reason: event.to_s, told: false }
+          schedule_labels if @ti_lfa&.dig(:interfaces)&.key?(nbr.iface.name)
+        end
       end
 
       def interface_changed(iface, old, new)

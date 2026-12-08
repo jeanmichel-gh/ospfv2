@@ -145,7 +145,6 @@ fib_installed() {
     backups = rows.count { _1["metric"] == 120 }
     exit(rows.all? { _1["state"] == "installed" } && backups >= ARGV[0].to_i ? 0 : 1)' "$1"
 }
-spf_quiet() { api r1 show.spf | grep '"state":"quiet"' >/dev/null; }
 spf_state() { api r1 show.spf | ruby -rjson -e 'puts JSON.parse($stdin.read)["state"]'; }
 kernel_has_backup() { [ "$(docker exec "clab-$NAME-r1" ip route show 10.255.0.3 | grep -c 'metric 120')" = 1 ]; }
 route_has() { docker exec "clab-$NAME-$1" ip route show "$2" | grep "$3" >/dev/null; }
@@ -289,15 +288,14 @@ wait_for 30 "r1 converges through f1" route_has r1 10.255.0.3 "16003 via 10.0.17
 restore eth1
 
 step "failover: r1's port out of N's bridge, carrier kept, BFD"
-# Carrier stays up, so the kernel keeps using the route through eth1 and
-# never takes its backup: the flow moves only when SPF runs after BFD
-# Down (docs/design/ti-lfa.md, "Label routes": BFD Down and the dead
-# interval converge as before). In RFC 8405's long wait that is 5 s. The
-# bound below is for BFD's detection and the initial delay, so wait for
-# a quiet back-off first.
-wait_for 30 "r1's SPF back-off quiet again (RFC 8405)" spf_quiet
+# Carrier stays up, so the kernel keeps the route through eth1. At BFD
+# Down ospfd takes the repair itself, IP and label routes, without
+# waiting for SPF (docs/design/ti-lfa-repair-on-detection.md). So no wait
+# for a quiet back-off: right after N came back, SPF is in RFC 8405's
+# long wait, which cost 518 of 800 before. The bound is BFD's detection.
+echo "  ...  r1's SPF back-off: $(spf_state)"
 n=$(lost "docker exec clab-$NAME-sw ip link set eth1 nomaster")
-held "BFD at 300 ms times 3, then SPF" "$n" "${MAX_BFD_LOSS:-200}"
+held "BFD at 300 ms times 3, then the repair" "$n" "${MAX_BFD_LOSS:-200}"
 check "r1 dropped r2 on BFD, not the dead interval" bfd_dropped
 restore eth1
 

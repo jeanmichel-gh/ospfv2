@@ -40,6 +40,10 @@ class TestFibNetlinkEncoding < Test::Unit::TestCase
   IPROUTE2 = {
     # ip -M route add 16004 as 17004 via inet 10.0.12.2 dev v0 proto 89
     swap: '1c140000fe590001000000000800010003e84100080013000426c1000a00120002000a000c0200000800040003000000',
+    # ip -M route add 16004 as 18005/17004 via inet 10.0.12.2 dev v0 proto 89:
+    # the swap's octets with the RTA_NEWDST strace printed for it on Linux
+    # 7.0, 2026-12-08, "\x04\x65\x50\x00\x04\x26\xc1\x00", nla_len 12.
+    swap_stack: '1c140000fe590001000000000800010003e841000c001300046550000426c1000a00120002000a000c0200000800040003000000',
     # ip -M route add 16002 via inet 10.0.12.2 dev v0 proto 89
     php: '1c140000fe590001000000000800010003e821000a00120002000a000c0200000800040003000000',
     # ip -M route add 16001 dev lo proto 89
@@ -80,6 +84,7 @@ class TestFibNetlinkEncoding < Test::Unit::TestCase
     nl = mpls
     {
       swap: F::Label.new(16_004, [['v0', A['10.0.12.2'], 17_004]]),
+      swap_stack: F::Label.new(16_004, [['v0', A['10.0.12.2'], [18_005, 17_004]]]),
       php: F::Label.new(16_002, [['v0', A['10.0.12.2'], nil]]),
       lookup: F::Label.new(16_001, [['lo', nil, nil]]),
       mswap: F::Label.new(16_005, [['v0', A['10.0.12.2'], 17_005], ['v1', A['10.0.13.2'], 18_005]])
@@ -123,6 +128,8 @@ class TestFibNetlinkEncoding < Test::Unit::TestCase
     assert_equal F::Label.new(16_005, [['v0', A['10.0.12.2'], 17_005], ['v1', A['10.0.13.2'], 18_005]]),
                  nl.send(:decode_label, IPROUTE2[:mswap], names)
     assert_equal F::Label.new(16_002, [['v0', A['10.0.12.2'], nil]]), nl.send(:decode_label, IPROUTE2[:php], names)
+    assert_equal F::Label.new(16_004, [['v0', A['10.0.12.2'], [18_005, 17_004]]]),
+                 nl.send(:decode_label, IPROUTE2[:swap_stack], names), 'a TI-LFA repair'
     r = nl.send(:decode, IPROUTE2[:push], names, [89])
     assert_equal [['v0', A['10.0.12.2'], 17_004]], r.next_hops
     r = nl.send(:decode, IPROUTE2[:multi], names, [89])

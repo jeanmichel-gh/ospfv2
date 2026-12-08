@@ -29,7 +29,7 @@ class TestCoreTiLfaBackups < Test::Unit::TestCase
   # a's eth0, toward b.
   def ring
     @lab = CoreLab.new
-    s = Array.new(4) { @lab.segment }
+    @segs = s = Array.new(4) { @lab.segment }
     @a = @lab.router('1.1.1.1', [s[0], '10.0.12.1/30', P2P.merge(cost: 10)], [s[3], '10.0.14.1/30', P2P.merge(cost: 30)],
                      [:passive, '1.1.1.1/32'])
     @b = @lab.router('2.2.2.2', [s[0], '10.0.12.2/30', P2P.merge(cost: 10)], [s[1], '10.0.23.1/30', P2P.merge(cost: 10)],
@@ -93,9 +93,12 @@ class TestCoreTiLfaBackups < Test::Unit::TestCase
     before = @a.ti_lfa_backups
     @a.remove_interface('eth0')
     assert_equal 'eth0', @a.routes[[A['3.3.3.3'], 32]].next_hops.first.interface, 'no SPF yet'
-    assert_false @a.compute_backups, 'nothing to install changed'
+    assert @a.compute_backups, 'the repairs changed (docs/design/ti-lfa-repair-on-detection.md)'
     b = @a.ti_lfa_backups
-    assert_equal before.installable, b.installable
+    assert_equal before.installable, b.installable, 'the backups did not'
+    assert_equal before.routes.select { |_, x| x.is_a?(TiLfa::Backups::Backup) }.keys.sort, b.repairs.keys.sort
+    assert_equal [['eth1', A['10.0.14.2']]], b.surviving['4.4.4.4/32'].map(&:sort_key), "d's other next hop"
+    assert_equal 4, b.repaired_through('eth0', A['10.0.12.2'])
     to_c = b.routes['3.3.3.3/32']
     assert_equal ['eth1', A['10.0.14.2'], [19_003], true], [to_c.interface, to_c.gateway, to_c.labels, to_c.held]
     refute before.routes['3.3.3.3/32'].held, 'the last computation is not changed'
@@ -104,11 +107,14 @@ class TestCoreTiLfaBackups < Test::Unit::TestCase
     assert_equal ['eth0', A['2.2.2.2'], :link, true, 4, 1], [s.interface, s.neighbor, s.mode, s.held, s.protected, s.ecmp]
     assert_equal before.areas[0], b.areas[0], 'its area, from the last run'
     assert_equal true, b.to_data.first[:held]
-    assert_match(/eth0 2\.2\.2\.2: 4 protected, 1 ecmp, held until SPF/, events(@a, :ti_lfa).last.message)
+    assert_match(/eth0 2\.2\.2\.2: 4 protected, 1 ecmp, held until SPF/, events(@a, :ti_lfa).select { _1.data[:protecting] }.last.message)
+    assert_match(/repairing 4 routes after InterfaceDown of 2\.2\.2\.2 on eth0/, events(@a, :ti_lfa).last.message)
     # SPF moves the routes: nothing out of eth0, nothing held.
     assert @lab.run_until(10) { @a.routes[[A['3.3.3.3'], 32]].next_hops.map(&:interface) == ['eth1'] }
     assert_empty @a.ti_lfa_backups.routes
     assert_empty @a.ti_lfa_backups.summaries
+    assert_empty @a.ti_lfa_backups.repairs
+    assert_match(/repair over, SPF moved 4 routes/, events(@a, :ti_lfa).last.message)
   end
 
   # A held backup that leaves by an interface that is gone too is
@@ -123,6 +129,60 @@ class TestCoreTiLfaBackups < Test::Unit::TestCase
     assert_empty b.installable
     assert_instance_of TiLfa::Backups::Ecmp, b.routes['4.4.4.4/32'], 'nothing to install, kept for the views'
     refute b.routes.key?('3.3.3.3/32')
+    assert_empty b.repairs, 'no repair through a failed way out'
+  end
+
+  # BFD says Down on eth0, carrier kept (docs/design/ti-lfa-repair-on-detection.md):
+  # eth0 stays up with no Full neighbor, so nothing is computed on it. The
+  # routes through b keep their backups and take them now, IP and label,
+  # before SPF moves them (RFC 5286 section 4, RFC 9855 section 1).
+  def test_bfd_down_takes_the_repair_at_once
+    ring
+    @a.ti_lfa = { interfaces: { 'eth0' => :link } }
+    before = @a.ti_lfa_backups
+    @segs[0].drop_if { true }
+    @a.interfaces['eth0'].neighbors.each_value.first.kill(Bfd::EVENT)
+    assert @a.interfaces['eth0'].up?
+    assert_equal({ ['eth0', A['10.0.12.2']] => { router_id: A['2.2.2.2'], reason: 'BFD down', told: false } },
+                 @a.failed_adjacencies)
+    @a.compute_labels
+    b = @a.ti_lfa_backups
+    assert_equal before.routes.select { |_, x| x.is_a?(TiLfa::Backups::Backup) }.keys.sort, b.repairs.keys.sort
+    assert_equal ['eth1', A['10.0.14.2'], [19_003]], b.repairs['3.3.3.3/32'].to_a.first(3)
+    in_c = @a.sr_labels.in_labels['3.3.3.3/32']
+    assert_equal 16_003, in_c
+    assert_equal ['eth1', A['10.0.14.2'], [19_003]], b.label_repairs[in_c], "c's SID in d's SRGB (RFC 9855 7.1 rule 2)"
+    ev = events(@a, :ti_lfa).last
+    assert_equal({ interface: 'eth0', neighbor: '2.2.2.2', reason: 'BFD down', routes: 4 }, ev.data[:repair])
+    assert @lab.run_until(30) { @a.routes[[A['3.3.3.3'], 32]].next_hops.map(&:interface) == ['eth1'] }
+    assert_empty @a.ti_lfa_backups.repairs
+    assert_match(/repair over, SPF moved 4 routes/, events(@a, :ti_lfa).last.message)
+  end
+
+  # A repaired label route's stack, by RFC 9855 section 7.1. The ring's
+  # SIDs ask for PHP (NP clear, RFC 8665 section 5).
+  def test_a_repaired_label_route_by_rfc_9855_7_1
+    ring
+    @a.ti_lfa = { interfaces: { 'eth0' => :link } }
+    bk = @a.ti_lfa_backups
+    route = @a.route_table.routes.values.find { _1.dest_s == '3.3.3.3/32' }
+    sid = @a.sr_labels.sids['3.3.3.3/32']
+    refute sid[:flags].anybits?(ExtendedPrefix::PrefixSid::NP)
+    a, c, d = %w[1.1.1.1 3.3.3.3 4.4.4.4].map { [:router, A[_1]] }
+    stack = ->(rep, labels) { bk.send(:label_stack, route, TiLfa::Backups::Backup.new('eth1', 1, labels, rep, false)) }
+    repair = ->(segments, q, path) { TiLfa::Repair.new(c, nil, d, nil, nil, segments, :test, nil, q, path) }
+    # Rule 2: Q is d, not c. c's SID in d's SRGB after the list.
+    real = bk.routes['3.3.3.3/32']
+    assert_equal [19_003], stack.(real.repair, real.labels)
+    # Q is c itself, which expects no label under PHP: the SID is popped.
+    assert_equal [19_004], stack.(repair.([{ node: d }], c, [a, d, c]), [19_004])
+    # Rule 1: the list ends with an Adj-SID onto c's penultimate node, d.
+    assert_equal [77], stack.(repair.([{ adj: [a, d], key: 1 }], d, [a, d, c]), [77, 19_003])
+    # Not rule 1 when the list ends with a Node-SID: rule 2.
+    assert_equal [19_004, 19_003], stack.(repair.([{ node: d }], d, [a, d, c]), [19_004, 19_003])
+    # NP set: c keeps its label even when Q is c, c's index in c's SRGB.
+    sid[:flags] |= ExtendedPrefix::PrefixSid::NP
+    assert_equal [19_004, 18_003], stack.(repair.([{ node: d }], c, [a, d, c]), [19_004])
   end
 
   # One event when TI-LFA starts protecting, none while nothing changes,
@@ -268,7 +328,7 @@ class TestCoreTiLfaBackups < Test::Unit::TestCase
   # 50. Node protection on a's LAN interface.
   def lan_with_c_to_d(cd)
     @lab = CoreLab.new
-    lan = @lab.segment
+    @lan = lan = @lab.segment
     bd = @lab.segment
     cd_seg = @lab.segment
     ad = @lab.segment
@@ -305,6 +365,36 @@ class TestCoreTiLfaBackups < Test::Unit::TestCase
     # b's row: d, and b's own two by fallback. c's: its loopback and
     # 10.0.34.0/30 (c's at 30, d's at 40), both by fallback.
     assert_equal [[3, 2], [2, 2]], b.summaries.map { [_1.protected, _1.fallback] }
+  end
+
+  # a cut from the network, its carrier kept: BFD takes b, the DR, then
+  # c. Once b is down a's DR is c, whose network-LSA nobody originated:
+  # a computation now would find no path. Each failure keeps the repairs
+  # the last SPF's computation gave (docs/design/ti-lfa-repair-on-
+  # detection.md), and those avoid the network (RFC 5286 section 3.3).
+  # The ti_lfa lab's BFD case.
+  def test_bfd_down_of_the_dr_takes_the_repair
+    before = lan_with_c_to_d(20)
+    lan = @a.interfaces['eth0']
+    @lan.drop_if { true }
+    lan.neighbors.each_value.find { _1.router_id == A['2.2.2.2'] }.kill(Bfd::EVENT)
+    assert_equal A['10.0.0.3'], lan.dr
+    @a.compute_labels
+    b = @a.ti_lfa_backups
+    assert_equal ['eth1', A['10.0.14.2'], []], b.repairs['4.4.4.4/32'].to_a.first(3)
+    lan.neighbors.each_value.find { _1.router_id == A['3.3.3.3'] }.kill(Bfd::EVENT)
+    @a.compute_labels
+    b = @a.ti_lfa_backups
+    assert_equal ['eth1', A['10.0.14.2'], []], b.repairs['4.4.4.4/32'].to_a.first(3)
+    assert_equal ['eth1', A['10.0.14.2'], [19_003]], b.repairs['3.3.3.3/32'].to_a.first(3)
+    protected = before.routes.select { |_, x| x.is_a?(TiLfa::Backups::Backup) }.keys.sort
+    assert_equal protected, b.repairs.keys.sort
+    # SPF moves the routes; b and c stay gone, and their failures end
+    # with no route through them, so eth0 is computed again.
+    assert @lab.run_until(30) { @a.routes[[A['4.4.4.4'], 32]].next_hops.map(&:interface) == ['eth1'] }
+    assert_empty @a.failed_adjacencies
+    assert_empty @a.ti_lfa_backups.repairs
+    assert_empty @a.ti_lfa_backups.summaries.select(&:held)
   end
 
   # c-d at 10: d is through b and c at 20, on the one network. No one F:

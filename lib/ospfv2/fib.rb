@@ -58,14 +58,16 @@ module OSPFv2
 
     # One MPLS label route. +next_hops+ are [interface, gateway, out-label]:
     # out-label nil pops; a next hop with no gateway pops and looks the
-    # packet up again, through that interface (lo for our own prefix).
+    # packet up again, through that interface (lo for our own prefix). An
+    # out-label may be a stack, top first (a TI-LFA repair), kept as
+    # Route's: a stack of one is its label, an empty one pops.
     Label = Struct.new(:label, :next_hops) do
       def initialize(label, next_hops)
-        super(label, next_hops.map { |i, g, l| [i, g, l] }.sort_by { |i, g, _| [i.to_s, g.to_i] }.freeze)
+        super(label, next_hops.map { |i, g, l| [i, g, Route.label(l)] }.sort_by { |i, g, _| [i.to_s, g.to_i] }.freeze)
       end
 
       def key = label
-      def hops_s = next_hops.map { |i, g, l| "#{l ? "swap #{l}" : 'pop'} #{g ? "via #{Core::Addr.to_s(g)} " : ''}dev #{i}" }.join(', ')
+      def hops_s = next_hops.map { |i, g, l| "#{l ? "swap #{Array(l).join('/')}" : 'pop'} #{g ? "via #{Core::Addr.to_s(g)} " : ''}dev #{i}" }.join(', ')
       def to_s = "label #{label} #{hops_s}"
     end
   end

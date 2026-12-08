@@ -167,6 +167,14 @@ module OSPFv2
       # bottom-of-stack bit, TTL 0 for the kernel to fill.
       def stack(label) = [(label << 12) | 0x100].pack('N')
 
+      # A swap to several labels, top first: one RTA_NEWDST with the
+      # bottom-of-stack bit on its last entry only, as `ip -M route add L
+      # as M/N` (a TI-LFA repair, docs/design/ti-lfa-repair-on-detection.md).
+      def stacks(labels)
+        labels = Array(labels)
+        labels.each_with_index.map { |l, i| [(l << 12) | (i == labels.size - 1 ? 0x100 : 0)].pack('N') }.join
+      end
+
       # The push of +label+ on an IP route's next hop, or nothing. A stack,
       # top first, goes in one MPLS_IPTUNNEL_DST, the bottom-of-stack bit
       # on its last entry only (RFC 3032 section 2.1), as iproute2's
@@ -192,7 +200,7 @@ module OSPFv2
         body = rtmsg(20, 254, @protocol, type: RTN_UNICAST, scope: RT_SCOPE_UNIVERSE, family: AF_MPLS)
         body << attr(RTA_DST, stack(l.label))
         return body unless hops
-        hop = ->(gw, out) { (out ? attr(RTA_NEWDST, stack(out)) : ''.b) + (gw ? attr(RTA_VIA, [Socket::AF_INET].pack('S') + [gw].pack('N')) : ''.b) }
+        hop = ->(gw, out) { (out ? attr(RTA_NEWDST, stacks(out)) : ''.b) + (gw ? attr(RTA_VIA, [Socket::AF_INET].pack('S') + [gw].pack('N')) : ''.b) }
         if l.next_hops.size == 1
           ifname, gw, out = l.next_hops.first
           body << hop.(gw, out) << attr(RTA_OIF, [ifindex(ifname)].pack('l'))
@@ -321,7 +329,8 @@ module OSPFv2
         hop = lambda do |a, oif|
           via = a[RTA_VIA]
           gw = via && via.unpack1('S') == Socket::AF_INET ? via.byteslice(2, 4).unpack1('N') : nil
-          [names.fetch(oif, "if#{oif}"), gw, a[RTA_NEWDST] && a[RTA_NEWDST].unpack1('N') >> 12]
+          out = a[RTA_NEWDST]&.unpack('N*')&.map { _1 >> 12 }
+          [names.fetch(oif, "if#{oif}"), gw, out && (out.size > 1 ? out : out.first)]
         end
         hops = if attrs[RTA_MULTIPATH]
                  out = []

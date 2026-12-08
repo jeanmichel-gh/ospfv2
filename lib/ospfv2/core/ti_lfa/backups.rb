@@ -104,6 +104,12 @@ module OSPFv2
           @i = instance
           @previous = previous
           @summary_of = {} # route dest => the Summary it was counted in
+          @failed = instance.failed_adjacencies
+          @repairs = {}       # route dest => the Backup the FIB takes now
+          @surviving = {}     # route dest => its next hops the failure left
+          @kept = []          # interfaces with TI-LFA not computed again
+          @label_repairs = {} # in-label => [interface, gateway, labels]
+          @repaired_through = Hash.new(0) # [interface, address] => routes
           @me = [:router, instance.router_id]
           @interfaces = interfaces
           @maximum_labels = maximum_labels
@@ -114,10 +120,17 @@ module OSPFv2
         end
 
         def compute
+          # An interface with a failed adjacency is not computed again:
+          # the graph is the last SPF's LSDB, which still has the failed
+          # neighbor, and the interface may have a new DR whose network-LSA
+          # is not in it yet. Its routes keep the last computation's
+          # backups, the repairs for this failure (hold, below).
+          failing = @failed.each_key.map(&:first)
           ifaces = @interfaces.filter_map do |name, mode|
             i = @i.interfaces[name]
-            i && i.up? && !i.passive? ? [i, mode] : nil
+            i && i.up? && !i.passive? && !failing.include?(name) ? [i, mode] : nil
           end
+          @kept = @interfaces.keys - ifaces.map { _1[0].name }
           ifaces.group_by { |i, _| i.area.id }.sort.each do |aid, list|
             started = @i.loop.clock.now
             graph = Graph.from_instance(@i, aid)
@@ -126,8 +139,32 @@ module OSPFv2
             @areas[aid] = Run.new(graph.trees, @i.loop.clock.now - started)
           end
           hold
+          repair
           label_backups
           self
+        end
+
+        # The repairs taken now (docs/design/ti-lfa-repair-on-detection.md):
+        # route dest => Backup, for each route whose next hops all go
+        # through a failed adjacency.
+        attr_reader :repairs
+
+        # Route dest => the next hops a failure left it, for a route with
+        # some through a failed adjacency and some not.
+        attr_reader :surviving
+
+        # In-label => [interface, gateway, labels top first], the label
+        # route of a repaired route's Prefix-SID. Empty labels pop.
+        attr_reader :label_repairs
+
+        # How many routes the failure of the adjacency on +ifname+ to
+        # +address+ repaired.
+        def repaired_through(ifname, address) = @repaired_through[[ifname, address]]
+
+        # All the FIB takes from here, to tell a change.
+        def forwarding
+          [installable, @repairs.transform_values { [_1.interface, _1.gateway, _1.labels] }.sort.to_h,
+           @surviving.transform_values { |hops| hops.map(&:sort_key).sort }.sort.to_h, @label_repairs.sort.to_h]
         end
 
         # What the FIB installs: each backup's next hop and labels, by
@@ -151,25 +188,29 @@ module OSPFv2
         private
 
         # docs/design/ti-lfa-held-backups.md. An interface with TI-LFA that
-        # is gone or down protects nothing now. But the route table is the
-        # last SPF's, and until SPF runs again (RFC 8405's back-off, up to
-        # its long delay) routes still go out of it. Each keeps the backup
-        # the last computation gave it, the repair for this very failure,
-        # so the kernel can still take it. A Backup whose own next hop's
-        # interface is gone too is dropped. Once SPF moves the routes,
-        # nothing goes out the interface and nothing is held.
+        # is gone or down protects nothing now, nor one whose neighbor
+        # failed (docs/design/ti-lfa-repair-on-detection.md). But the route
+        # table is the last SPF's, and until SPF runs again (RFC 8405's
+        # back-off, up to its long delay) routes still go through them.
+        # Each keeps the backup the last computation gave it, the repair
+        # for this very failure, unless this computation gave it one. So
+        # does each route out of an interface not computed again, failed
+        # or not: a second failure there needs it. A Backup whose own way
+        # out failed too is dropped. Once SPF moves the routes, nothing
+        # goes through the failure and nothing is held.
         def hold
           return unless @previous
 
           held = {}.compare_by_identity # the last computation's Summary => its held one
           @interfaces.each_key.sort.each do |name|
-            next if @i.interfaces[name]&.up?
-
-            routes_through(name).each do |route, _|
+            routes_through(name).each do |route, on|
               dest = route.dest_s
+              next if @routes.key?(dest)
+              next unless @kept.include?(name) || on.any? { failed?(_1.interface, _1.gateway) }
+
               b = @previous.routes[dest] or next
               was = @previous.summary_of(dest) or next
-              next if b.is_a?(Backup) && !@i.interfaces[b.interface]&.up?
+              next if b.is_a?(Backup) && failed?(b.interface, b.gateway)
 
               b = b.dup.tap { _1.held = true } if b.is_a?(Backup)
               summary = held[was] ||= was.dup.tap do |s|
@@ -183,6 +224,32 @@ module OSPFv2
           held.each_value do |s|
             @summaries << s
             @areas[s.area] ||= @previous.areas[s.area]
+          end
+        end
+
+        # Whether the way out by +ifname+ to +gateway+ failed: its interface
+        # is gone or down, or its adjacency left Full.
+        def failed?(ifname, gateway)
+          !@i.interfaces[ifname]&.up? || @failed.key?([ifname, gateway])
+        end
+
+        # RFC 5286 section 4: on a failure, "1. Remove the primary next-hop
+        # associated with the failure. 2. Install the loop-free alternate".
+        # Only next hops out of an interface with TI-LFA count. A route left
+        # with none takes its Backup, if that one's own way out is up.
+        def repair
+          @i.route_table.routes.each_value do |route|
+            gone = route.next_hops.select { |h| @interfaces.key?(h.interface) && failed?(h.interface, h.gateway) }
+            next if gone.empty?
+
+            dest = route.dest_s
+            live = route.next_hops - gone
+            if !live.empty?
+              @surviving[dest] = live
+            elsif (b = @routes[dest]).is_a?(Backup) && !failed?(b.interface, b.gateway)
+              @repairs[dest] = b
+              gone.map { [_1.interface, _1.gateway] }.uniq.each { @repaired_through[_1] += 1 }
+            end
           end
         end
 
@@ -509,6 +576,38 @@ module OSPFv2
 
             @labels[e.label] = b
           end
+          # A repaired route's label route, whether or not the label table
+          # still has an entry for it: one whose only neighbor failed has
+          # none (SrLabels#in_labels).
+          ins = @i.sr_labels&.in_labels || {}
+          routes = @i.route_table.routes.values.to_h { [_1.dest_s, _1] }
+          @repairs.each do |dest, b|
+            label = ins[dest] or next
+            stack = label_stack(routes[dest], b) or next
+            @labels[label] = b
+            @label_repairs[label] = [b.interface, b.gateway, stack]
+          end
+        end
+
+        # A repaired label route's out-labels, by RFC 9855 section 7.1: the
+        # repair list, then the destination's SID in Q's SRGB (rule 2). It
+        # is popped instead when the SID asks for PHP (NP clear, RFC 8665
+        # section 5) and the list ends with an Adj-SID onto D's penultimate
+        # node (rule 1), or ends at D itself, which then expects no label.
+        # The IP backup's labels are the list plus that SID when Q is not
+        # D. nil when a label is missing or the stack is too deep.
+        def label_stack(route, b)
+          sid = route && @i.sr_labels&.sids&.[](route.dest_s) or return nil
+          rep = b.repair
+          list = b.labels.first(rep.segments.size)
+          d = [:router, route.advr]
+          routers = rep.path.select { _1[0] == :router }
+          php = !sid[:flags].anybits?(ExtendedPrefix::PrefixSid::NP)
+          pop = php && (rep.q == d || (rep.segments.last&.key?(:adj) && rep.q == routers[-2]))
+          stack = pop ? list : list + [SrLabels.label_at(srgb(route.area, rep.q), sid[:index])]
+          return nil if stack.any?(&:nil?) || stack.size > @maximum_labels
+
+          stack
         end
 
         def count(summary, backup)
