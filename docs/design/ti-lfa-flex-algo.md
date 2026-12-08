@@ -1,6 +1,7 @@
 # TI-LFA step 8: per algorithm
 
-Status: draft, for the owner's approval. Step 8 of
+Status: approved by the owner, 2026-12-08, with the recommended answer
+to each open question. Step 8 of
 `docs/design/ti-lfa.md`, and step 10 of `docs/design/flex-algo.md`. The
 owner said "Start TI-LFA step 8" on 2026-12-08.
 
