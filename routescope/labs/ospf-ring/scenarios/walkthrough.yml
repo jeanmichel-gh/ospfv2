@@ -1,0 +1,155 @@
+# A scenario for routescope's Scenarios panel (routescope docs/scenarios.md).
+# A teaching walkthrough of the lab, paused at each point worth looking
+# at. ABOUT.md's "Walkthrough" says the same for a viewer, who can look
+# but not run it.
+#
+# Before each change the run sleeps 11 s, so ospfd's SPF back-off
+# (RFC 8405, holddown 10 s) is quiet again and the first SPF run waits
+# 50 ms. Without the sleeps, the waits would depend on how long a person
+# stayed at the last pause.
+name: Walkthrough
+description: >
+  A teaching walkthrough. The lab at rest: ospfd, FRR and BIRD on the
+  ring, the simulator's area behind FRR, routes, SPF runs and timers.
+  Then a link in the simulated area fails and comes back, and a ring
+  link fails and comes back. Each pause says where to look and gives
+  commands to paste; press Resume to go on.
+timeout: 3600
+
+steps:
+  - expect: { neighbors: { node: ospfd, full: 2 } }
+    within: 60
+  - expect: { neighbor: { node: frr, router_id: 1.1.1.1, state: full } }
+    within: 60
+  - expect: { routes: { node: ospfd, count: 300 } }
+    within: 60
+  - expect: converged
+    within: 30
+
+  - mark: 1. The lab at rest
+  - expect: { neighbors: { node: frr, full: 3 } }
+  - expect: { neighbors: { node: bird, full: 2 } }
+  - pause: >-
+      Four routers. In the Nodes pane, ospfd (3.3.3.3) has two neighbors
+      in Full: 2.2.2.2 (FRR) on eth1 and 4.4.4.4 (BIRD) on eth2. The ring
+      links are point to point, so there is no DR on them. FRR has three:
+      the two on the ring, and the simulator 1.1.1.1 on the LAN, priority
+      0, where FRR is the DR. On the map, the ring is frr, ospfd and bird;
+      sim hangs off frr. Hello is 2 s and dead 8 s on every link.
+    shell:
+      - { node: ospfd, terminal: cli, run: show ip ospf neighbor }
+      - { node: frr, terminal: cli, run: show ip ospf neighbor }
+      - { node: bird, terminal: cli, run: show ospf neighbors }
+  - expect: { lsdb: { node: ospfd, count: 281 } }
+  - pause: >-
+      The simulator. Open sim's "Simulated area": a 5x5 grid of routers
+      0.R.0.C and an edge router, 10.0.0.1, behind r5c5, 42 links. It has
+      no real routers behind it; it floods their LSAs to FRR. Inspect
+      ospfd, LSDB tab: 281 LSAs, of which 30 router LSAs, 1 network LSA
+      (FRR's, as DR on the LAN), 50 summaries and 200 externals, the last
+      250 all from the edge. OSPF · Compare shows the same 281 on every
+      router.
+    shell:
+      - { node: ospfd, terminal: cli, run: show ip ospf }
+  - expect: { route: { node: ospfd, prefix: 2.2.2.2/32, cost: 10 } }
+  - expect: { route: { node: ospfd, prefix: 10.255.0.1/32, cost: 115 } }
+  - pause: >-
+      Routes. Inspect ospfd, OSPF routes tab: 300 routes. 2.2.2.2/32 is
+      cost 10, next hop 10.0.23.1 on eth1, straight to FRR. The edge's
+      loopback, 10.255.0.1/32, is cost 115, through FRR and the grid. The
+      OSPF FIB tab has the 297 that ospfd puts in the kernel: its own
+      loopback and its two ring subnets are connected. On the map, Path
+      from ospfd to 2.2.2.2 draws the one hop.
+    shell:
+      - { node: ospfd, terminal: cli, run: "show ospf route | match 2.2.2.2" }
+      - { node: ospfd, run: ip route show 2.2.2.2 }
+  - pause: >-
+      SPF and timers. Open OSPF · SPF and pick ospfd: each run with what
+      triggered it, how long it waited, the SPF and the kernel time.
+      ospfd's back-off follows RFC 8405: the first run after a quiet time
+      waits 50 ms; once 500 ms have passed, later runs wait 5 s, until 10
+      s without a change make it quiet again. The runs from the lab's
+      start show it: 50 ms, then 5000 ms. OSPF · Timers shows ospfd's
+      timers: hello every 2 s on eth1 and eth2, each neighbor's 8 s
+      inactivity timer, reset by each hello.
+    shell:
+      - { node: ospfd, terminal: cli, run: show ospf log }
+
+  - mark: 2. A link in the simulated area fails
+  - sleep: 11
+  - sim: link.down
+    link: r5c5--edge
+  - expect: { route: { node: ospfd, prefix: 50.0.0.0/24, present: false } }
+    within: 30
+    measure: withdrawn
+  - expect: { route: { node: ospfd, prefix: 10.255.0.1/32, present: false } }
+    within: 15
+  - expect: { routes: { node: ospfd, count: 49 } }
+    within: 15
+  - expect: { lsdb: { node: ospfd, count: 281 } }
+  - pause: >-
+      The simulator took r5c5--edge down: it re-originated r5c5's and the
+      edge's router LSAs without the link. Nothing real went down. ospfd
+      ran SPF 50 ms after the change, and lost 251 routes: the edge's
+      loopback, its 50 summaries and its 200 externals. 49 are left. The
+      LSDB still holds 281 LSAs: the edge's summaries and externals are
+      there, but the edge cannot be reached, so they make no routes. See
+      the SPF pane's new run, and the Events pane: sim's "link r5c5--edge
+      down", then ospfd's SPF.
+    shell:
+      - { node: ospfd, terminal: cli, run: [show ospf log, show ip ospf] }
+  - sleep: 11
+  - sim: link.up
+    link: r5c5--edge
+  - expect: { route: { node: ospfd, prefix: 50.0.0.0/24, present: true } }
+    within: 30
+    measure: restored_externals
+  - expect: { routes: { node: ospfd, count: 300 } }
+    within: 30
+  - expect: converged
+    within: 30
+
+  - mark: 3. A ring link fails
+  - sleep: 11
+  - interface: frr:eth2
+    state: down
+  - expect: { route: { node: ospfd, prefix: 2.2.2.2/32, cost: 20 } }
+    within: 15
+    measure: rerouted
+  - expect: { neighbors: { node: ospfd, full: 1 } }
+    within: 15
+  - pause: >-
+      frr's eth2 is down, so ospfd's eth1 lost carrier too: the map shows
+      the frr-ospfd link down. ospfd took the interface and its neighbor
+      2.2.2.2 down at once, without waiting the 8 s dead interval (Events
+      pane). Its SPF ran 50 ms later. 2.2.2.2/32 is now cost 20, next hop
+      10.0.34.2 on eth2: the other way round, through BIRD. ospfd has 299
+      routes; 10.0.23.0/30 is gone. Path from ospfd to 2.2.2.2 on the map
+      now goes through bird, and FRR's traceroute to 3.3.3.3 has two hops.
+    shell:
+      - { node: ospfd, terminal: cli, run: [show ip ospf neighbor, "show ospf route | match 2.2.2.2", show ospf log] }
+      - { node: frr, run: traceroute -n 3.3.3.3 }
+
+  - mark: 4. The ring link comes back
+  - sleep: 11
+  - interface: frr:eth2
+    state: up
+  - expect: { route: { node: ospfd, prefix: 2.2.2.2/32, cost: 10 } }
+    within: 30
+    measure: restored
+  - expect: { neighbors: { node: ospfd, full: 2 } }
+    within: 15
+  - pause: >-
+      The link is up, and 2.2.2.2/32 is cost 10 on eth1 again. It took
+      longer than the failure; the SPF pane shows why. The interface came
+      up first: a run 50 ms later put 10.0.23.0/30 back, but 2.2.2.2 was
+      still cost 20, since there was no adjacency yet. The neighbor
+      reached Full about 2 s later, with FRR's next hello. That change
+      came after the 500 ms learn time, so its run waited 5 s (long wait).
+      The Events pane has each neighbor state on the way: init, exstart,
+      exchange, full.
+    shell:
+      - { node: ospfd, terminal: cli, run: [show ip ospf neighbor, show ospf log] }
+      - { node: frr, run: traceroute -n 3.3.3.3 }
+  - expect: converged
+    within: 30
