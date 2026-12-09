@@ -557,9 +557,6 @@ class TiLfaLab
   # for a subclass.
   def core_options(_name) = {}
 
-  # More lines under FRR's "router ospf" for +name+, for a subclass.
-  def frr_router_lines(_name) = []
-
   def start_core(name)
     n = number(name)
     ifaces = interfaces(name).map do |f|
@@ -645,7 +642,6 @@ class TiLfaLab
        segment-routing on
        segment-routing global-block #{srgb(name)} #{srgb(name) + SRGB_SIZE - 1} local-block #{srlb(name)} #{srlb(name) + SRLB_SIZE - 1}
        segment-routing prefix #{router_id(name)}/32 index #{number(name)}
-      #{frr_router_lines(name).map { " #{_1}" }.join("\n")}
     CONF
   end
 

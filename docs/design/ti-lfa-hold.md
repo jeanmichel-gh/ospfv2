@@ -5,7 +5,8 @@ open questions as recommended, after the owner's third review (the
 last section). The owner
 said "both" on 2026-12-08: holding the alternate, and a label route's
 backup in the kernel. Step 9 of
-`docs/design/ti-lfa.md`.
+`docs/design/ti-lfa.md`. 9a is built, 2026-12-09: "9a, measured",
+below.
 
 ## What step 9 is
 
@@ -572,10 +573,55 @@ ospfd routers the window is a few ms. It grows with anything that
 makes N2 slower than S: a back-off already raised, a larger database,
 a slower router, a neighbor of another vendor.
 
-**FRR as N2.** Not run yet: see below.
+**FRR as N2.** FRR 10.5.1's ospfd at N2, the core at the other five,
+the same flow and failure. AppArmor's `ospfd` profile was unloaded on
+ospflab for these runs, on the owner's word (CLAUDE.md, "AppArmor").
+
+The controlled run, N2's "timers throttle spf 2000 2000 5000", four
+runs (three with the script, one as the test):
+
+| Run | Repair | S's SPF route | N2 converged | Looped | Loop window | Lost |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | 8 | 54 | 2015 | 196 | 58 to 2007 | 197 |
+| 2 | 1 | 54 | 2016 | 196 | 62 to 2012 | 197 |
+| 3 | 7 | 56 | 2014 | 197 | 54 to 2014 | 198 |
+| test | 9 | 59 | 2023 | 196 | 66 to 2016 | 197 |
+
+The same loop as with ospfd: TTL 63, 61, 59 at S, 62, 60 at N2, 63
+crossings. The lost probe more than the looped ones was on S-E when it
+went down.
+
+FRR 10.5.1's ospfd took signal 11 in `ospf_lsa_install`, during its
+first database exchange, whenever "timers throttle spf" was in its
+startup configuration here: four runs of four. Set with vtysh once
+the area is up, as the lab now does, it never crashed. Recorded, not
+chased.
+
+Natural convergence, FRR's defaults, six runs (five with the script,
+one as the test):
+
+| Run | Repair | S's SPF route | N2 converged | Looped | Lost |
+| --- | --- | --- | --- | --- | --- |
+| 1 | 5 | 55 | 13 | 0 | 1 |
+| 2 | 4 | 55 | 14 | 0 | 0 |
+| 3 | 5 | 53 | 16 | 0 | 1 |
+| 4 | 5 | 53 | 16 | 0 | 0 |
+| 5 | 6 | 54 | 13 | 0 | 0 |
+| test | 5 | 52 | 18 | 0 | 0 |
+
+FRR's N2 converged 13 to 18 ms after the failure, about 40 ms before
+S's SPF: it ran its SPF sooner than ospfd's 50 ms. So N2 already sent
+D's traffic straight to D when S's route changed, and no probe looped.
+Each lost probe was on S-E when it went down. With FRR as N2 the
+natural window is closed, because N2 is faster than S. A slower N2
+opens it, as the controlled run shows.
+
+FRR as the PLR on Figure 5 (`test_frr_ti_lfa_rfc5286_figure_5`): no
+backup, twice, as on `ti_lfa_p_and_q_adjacent`, the same case.
 
 **What it says of the delay (question 3).** The loop lasts as long as
-N2 converges after S: here 0 to 6 ms naturally, and 2 s whenever N2's
+N2 converges after S: here 0 to 6 ms naturally with ospfd as N2, none
+with FRR, which converged first, and 2 s whenever N2's
 SPF waits 2 s. RFC 8333 section 8 sets the delay from the slowest
 router. isis #177 measured up to 7.9 s with isisd. 9a's numbers do not
 narrow the recommended 100 to 60000 ms range. A delay of 100 ms would

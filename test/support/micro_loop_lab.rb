@@ -72,6 +72,7 @@ class MicroLoopLab < TiLfaLab
   # the measurement (MicroLoopLab::Run).
   def run(count: 600, fail_after: 1.5)
     settled_repair
+    hold_frr_n2
     ok = wait_for(30) { kernel_route('S') == :primary && kernel_route('N2') == :through_s }
     raise "the kernels do not forward D through E yet: S #{s_route_line} N2 #{n2_route_line}\n#{report}" unless ok
 
@@ -321,12 +322,16 @@ class MicroLoopLab < TiLfaLab
     out
   end
 
-  # FRR's N2: "timers throttle spf DELAY INITIAL-HOLD MAX-HOLD", in ms.
-  def frr_router_lines(name)
-    return [] unless name == 'N2' && @n2_delay
+  # FRR's N2 holds its SPF with "timers throttle spf DELAY INITIAL-HOLD
+  # MAX-HOLD", in ms, set once the area is up: FRR 10.5.1's ospfd, given
+  # it in its startup configuration here, took signal 11 in
+  # ospf_lsa_install during its first database exchange, four runs of
+  # four (2026-12-09).
+  def hold_frr_n2
+    return unless @n2_delay && @frr.include?('N2')
 
     ms = (@n2_delay * 1000).round
-    ["timers throttle spf #{ms} #{ms} #{[ms, 5000].max}"]
+    vtysh('N2', 'configure', 'router ospf', "timers throttle spf #{ms} #{ms} #{[ms, 5000].max}")
   end
 
   # Runs every capture at once around the block, each started and bound
