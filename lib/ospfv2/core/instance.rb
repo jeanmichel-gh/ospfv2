@@ -379,6 +379,11 @@ module OSPFv2
       # The hold that runs now, or ended and waits for the next SPF run
       # (TiLfa::Hold), or nil.
       attr_reader :ti_lfa_hold
+      # What the last SPF run decided about a hold, with a hold delay
+      # configured: :started, or why not (:hold_existed, :no_snapshot,
+      # :no_local_failure, :other_changes, :no_route_to_hold). For tests
+      # that must say why a run went as it did.
+      attr_reader :hold_decision
 
       # The backups of the last calculation (TiLfa::Backups), or nil.
       attr_reader :ti_lfa_backups
@@ -442,13 +447,17 @@ module OSPFv2
         end
         prev = @spf_snapshot
         delay = @ti_lfa&.[](:hold)
-        return if was || !delay || !snap || !prev || !prev_table || !@ti_lfa_backups
+        return @hold_decision = nil unless delay
+        return @hold_decision = :hold_existed if was
+        return @hold_decision = :no_snapshot if !snap || !prev || !prev_table || !@ti_lfa_backups
 
-        failure = local_failure or return
-        return unless TiLfa::Correlation.changes(prev, snap).all? { failure.covers?(_1) }
+        failure = local_failure or return @hold_decision = :no_local_failure
+        return @hold_decision = :other_changes unless TiLfa::Correlation.changes(prev, snap).all? { failure.covers?(_1) }
 
         routes, flex, fallbacks = held_routes(prev, prev_table)
-        return if routes.empty? && flex.empty?
+        return @hold_decision = :no_route_to_hold if routes.empty? && flex.empty?
+
+        @hold_decision = :started
 
         h = TiLfa::Hold.new(delay: delay, now: @loop.clock.now, started: @loop.clock.wall, failure: failure,
                             routes: routes, flex: flex, fallbacks: fallbacks, snapshot: snap)

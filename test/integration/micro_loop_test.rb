@@ -76,18 +76,25 @@ class TestMicroLoop < Test::Unit::TestCase
     assert run.loop_proven?
   end
 
-  # The hold, as the design asks (step 9b): S kept the repair for its
-  # delay after its SPF run, no probe crossed S-N2 both ways, and none
-  # was lost once S had its repair: no more loss than the repair alone.
-  # With N2 held (+slow+), the order that makes the loop is required too:
-  # S's SPF ran while N2 still sent D through S, and S kept the repair
-  # until N2 converged. Without it, N2 may converge before S's SPF runs
-  # (FRR at 15 ms, S at 54 ms, in CI), so either order passes.
+  # The hold, as the design asks (step 9b): no probe crossed S-N2 both
+  # ways, and none was lost once S had its repair: no more loss than the
+  # repair alone. Each run prints its hold: whether it started, when and
+  # why it ended (Run#hold).
+  #
+  # With N2 held (+slow+), the hold is required: it started, ran its
+  # whole delay, and kept the repair until after N2 converged, S's SPF
+  # having run while N2 still sent D through S. Without it, N2 may
+  # converge before S's SPF runs (FRR at 15 to 20 ms, S at 52 to 54 ms,
+  # in CI), and what the hold does then is recorded, not required (the
+  # owner's review of #131).
   def assert_held(run, s, slow:)
     assert_converged(run, s)
-    spf = run.s_spf_runs.first.first
-    assert_operator s[:s_spf_ms], :>=, spf + (S_HOLD * 1000) - 100, "S held the repair #{S_HOLD} s after its SPF run"
+    assert s[:hold], "S's hold, read from its state"
     if slow
+      spf = run.s_spf_runs.first.first
+      assert_equal 'started', s[:hold][:decision], 'the hold started'
+      assert_equal 'delay', s[:hold][:reason], 'the hold ran its delay'
+      assert_operator s[:s_spf_ms], :>=, spf + (S_HOLD * 1000) - 100, "S held the repair #{S_HOLD} s after its SPF run"
       assert_operator spf, :<, s[:n2_converged_ms], "S's SPF ran before N2 converged"
       assert_operator s[:s_spf_ms], :>, s[:n2_converged_ms], 'S kept the repair until after N2 converged'
     end

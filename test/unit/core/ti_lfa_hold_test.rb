@@ -134,6 +134,7 @@ class TestTiLfaHold < Test::Unit::TestCase
                  'the routing table takes SPF\'s route at once (question 6)'
     h = @s.ti_lfa_hold
     assert h&.holding?, 'held'
+    assert_equal :started, @s.hold_decision
     assert_includes h.routes.keys, D
     assert_equal repair, kernel, 'the FIB keeps the repair'
     assert_equal repair, label_route, 'and the label route'
@@ -162,6 +163,7 @@ class TestTiLfaHold < Test::Unit::TestCase
     both('S', 'E')
     assert after_spf(n)
     assert_nil @s.ti_lfa_hold
+    assert_nil @s.hold_decision
     assert_equal [[*via('S', 'N2'), [20_003]]], kernel
   end
 
@@ -199,6 +201,7 @@ class TestTiLfaHold < Test::Unit::TestCase
     both('S', 'N1')
     assert after_spf(n)
     assert_nil @s.ti_lfa_hold
+    assert_equal :no_local_failure, @s.hold_decision
   end
 
   # A remote change in the window: not only the failure, no hold.
@@ -209,6 +212,7 @@ class TestTiLfaHold < Test::Unit::TestCase
     @lab.loop.call { @r['N1'].add_interface(name: 'lo9', address: '9.9.9.9/32', passive: true) }
     assert after_spf(n)
     assert_nil @s.ti_lfa_hold
+    assert_equal :other_changes, @s.hold_decision
   end
 
   # ---- which routes ----
@@ -220,6 +224,7 @@ class TestTiLfaHold < Test::Unit::TestCase
     both('S', 'E')
     assert after_spf(n)
     refute @s.ti_lfa_hold&.routes&.key?(D), 'D: N2 is loop-free'
+    assert_include %i[started no_route_to_hold], @s.hold_decision
     assert_equal [@ifname[%w[S N2]].first], kernel.map(&:first)
   end
 

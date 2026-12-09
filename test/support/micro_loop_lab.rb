@@ -109,7 +109,7 @@ class MicroLoopLab < TiLfaLab
     sleep 1.5 # the state files, once a second, past S's SPF run
     sent = File.readlines(probes).to_h { JSON.parse(_1) }
     Run.new(failed_at: failed_at, sent: sent, seen: seen, samples: samples, n2_delay: @n2_delay, repair: repair,
-            s_spf: spf_runs('S'), n2_spf: frr?('N2') ? nil : spf_runs('N2'))
+            s_spf: spf_runs('S'), n2_spf: frr?('N2') ? nil : spf_runs('N2'), s_hold: state('S')['hold'])
   end
 
   # The wall clock, in seconds.
@@ -141,8 +141,9 @@ class MicroLoopLab < TiLfaLab
   class Run
     attr_reader :failed_at, :sent, :seen, :samples, :n2_delay
 
-    def initialize(failed_at:, sent:, seen:, samples:, n2_delay:, repair:, s_spf:, n2_spf:)
+    def initialize(failed_at:, sent:, seen:, samples:, n2_delay:, repair:, s_spf:, n2_spf:, s_hold: nil)
       @failed_at = failed_at
+      @s_hold = s_hold
       @repair = repair
       @sent = sent
       @seen = seen
@@ -264,6 +265,19 @@ class MicroLoopLab < TiLfaLab
       !repair_ms.nil? && !s_spf_ms.nil? && repair_ms < s_spf_ms && n2_through_s_after_s_spf? && !looped.empty?
     end
 
+    # S's hold after SPF, when it has one configured: the last SPF run's
+    # decision ("started", or why not), and when the hold started and
+    # ended (ms from the failure), with how many routes and why it ended.
+    def hold
+      return nil unless @s_hold
+
+      ev = Array(@s_hold['events']).map { _1.merge('ms' => ms(Time.iso8601(_1['time']).to_f)) }.select { _1['ms'] >= 0 }
+      start = ev.find { _1['held'] }
+      done = ev.find { _1['ended'] }
+      { decision: @s_hold['decision'], started_ms: start&.[]('ms'), routes: start&.[]('routes'),
+        ended_ms: done&.[]('ms'), reason: done&.[]('reason') }
+    end
+
     def summary
       l = looped
       seq, example = l.min_by { |s, _| s }
@@ -280,6 +294,7 @@ class MicroLoopLab < TiLfaLab
         s_route: s_key, repair: @repair, s_changes: changes(s_key).map { _1.first(2) },
         n2_changes: changes('N2').map { _1.first(2) },
         polls: @samples.transform_values(&:size),
+        hold: hold,
         loop_proven: loop_proven?
       }
     end

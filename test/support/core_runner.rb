@@ -216,6 +216,12 @@ until stop
       extended_links: router.opaque? ? router.extended_links(0) : {},
       labels: (router.sr_labels&.entries || {}).values.map { |e| { label: e.label, op: e.op, kind: e.kind, fec: e.fec, next_hops: e.next_hops } },
       ti_lfa: (router.ti_lfa_backups&.routes || {}).to_h { |prefix, b| [prefix.to_s, backup_view(b)] },
+      # The hold after SPF (docs/design/ti-lfa-hold.md): the last SPF
+      # run's decision, and each hold's start and end as the ti_lfa
+      # event told them, with the wall time.
+      hold: { decision: router.hold_decision&.to_s,
+              events: router.events.select { |e| e.kind == :ti_lfa && e.data[:repair]&.then { _1[:held] || (_1[:ended] && _1[:reason]) } }
+                            .last(10).map { |e| { time: e.time.utc.iso8601(3), **e.data[:repair] } } },
       # Each Adj-SID: [interface, the neighbor's router ID, label].
       adj_labels: router.adj_labels.map { |(ifname, rid), label| [ifname, OSPFv2::Core::Addr.to_s(rid), label] },
       flex: (router.flex_trees || {}).group_by { |(_, n), _| n }.to_h do |n, trees|
