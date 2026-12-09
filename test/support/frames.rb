@@ -9,7 +9,8 @@
 #     own address to DST_MAC, 50 ms apart.
 #   ruby frames.rb capture IFACE [READY]
 #     Prints each frame IFACE receives, not those it sends, as a JSON
-#     line [ether_type, payload hex], until SIGTERM. Once its socket is
+#     line [ether_type, payload hex, when], until SIGTERM; when is the
+#     wall clock, in seconds, as the capture read it. Once its socket is
 #     bound, writes the file READY, if given: frames from then on are
 #     captured.
 #
@@ -47,7 +48,8 @@ when 'capture'
     next if addr.to_sockaddr.getbyte(10) == PACKET_OUTGOING
     next if data.bytesize < 14
 
-    puts JSON.generate([data.byteslice(12, 2).unpack1('n'), data.byteslice(14..).unpack1('H*')])
+    puts JSON.generate([data.byteslice(12, 2).unpack1('n'), data.byteslice(14..).unpack1('H*'),
+                        Process.clock_gettime(Process::CLOCK_REALTIME).round(4)])
   end
 else
   abort "usage: #{$PROGRAM_NAME} send IFACE DST_MAC FRAMES.json | capture IFACE [READY]"
