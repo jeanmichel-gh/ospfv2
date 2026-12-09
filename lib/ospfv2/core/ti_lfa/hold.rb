@@ -16,7 +16,7 @@ module OSPFv2
       # routes it keeps on their repair, until when, and what ends it.
       module Correlation
         # A router-LSA's bits that SPF reads: B, E, V and Nt (RFC 2328
-        # A.4.2, RFC 3101 section 2.3).
+        # A.4.2; RFC 3101 section 3.1 and Appendix B, Nt left of W).
         BITS = 0x01 | 0x02 | 0x04 | 0x10
 
         # One change by routing content. +kind+: :link_removed and

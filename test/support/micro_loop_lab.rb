@@ -58,11 +58,14 @@ class MicroLoopLab < TiLfaLab
   # when, on the wall clock.
   Seen = Struct.new(:seq, :labels, :ttl, :at)
 
-  attr_reader :n2_delay
+  attr_reader :n2_delay, :s_hold
 
-  def initialize(prefix, frr: [], n2_delay: nil)
+  # +s_hold+: S holds its repair that long after SPF, in seconds
+  # (docs/design/ti-lfa-hold.md, step 9b), or nil for none.
+  def initialize(prefix, frr: [], n2_delay: nil, s_hold: nil)
     super(prefix, NAME, frr: frr)
     @n2_delay = n2_delay
+    @s_hold = s_hold
   end
 
   def destination = router_id('D')
@@ -319,6 +322,7 @@ class MicroLoopLab < TiLfaLab
   def core_options(name)
     out = { fib: true, link_watch: true }
     out[:spf] = { initial: @n2_delay, short: @n2_delay } if name == 'N2' && @n2_delay
+    out[:ti_lfa] = { interfaces: ti_lfa_interfaces, hold: @s_hold } if name == 'S' && @s_hold
     out
   end
 

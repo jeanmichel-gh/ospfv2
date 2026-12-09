@@ -6,7 +6,7 @@ last section). The owner
 said "both" on 2026-12-08: holding the alternate, and a label route's
 backup in the kernel. Step 9 of
 `docs/design/ti-lfa.md`. 9a is built, 2026-12-09: "9a, measured",
-below.
+below. 9b is built, 2026-12-09: "9b, as built", below.
 
 ## What step 9 is
 
@@ -628,6 +628,50 @@ narrow the recommended 100 to 60000 ms range. A delay of 100 ms would
 cover the natural runs here with a margin of more than ten times. A
 neighbor whose SPF runs at RFC 8405's long delay (5 s by default) needs
 more than 5 s.
+
+## 9b, as built
+
+Part A as specified, in `core/ti_lfa/hold.rb` (the correlation, the
+failure, the hold), `Instance` (the snapshot, the decision, the ends)
+and `TiLfa::Backups#apply_hold` (the four checks). Where the build
+departs from the text, or settles what it left open:
+
+- **No `repair` reason.** "How the hold ends" says a repair failing
+  alone does not end the hold: that route is checked again and the
+  others wait for the LSA change that follows. So a hold ends by
+  `delay`, `change`, `failure` or `config` only.
+- **The failure's link is kept with the failed adjacency.** An
+  interface that loses carrier is gone from the instance by the time
+  SPF runs. `failed_adjacencies` now keeps its address, mask and DR
+  (`link`), which the correlation reads.
+- **The equal-cost survivor.** A next hop that was loop-free and is on
+  the new path is always TI-LFA's repair itself: it is in P- and
+  Q-space and needs no label. So a safe fallback other than the repair
+  is the same neighbor on another link. The test has X on two links
+  from S, as the design's "two links S to N1".
+- **"Repair over" waits for the hold.** The `ended` event of
+  `ti-lfa-repair-on-detection.md` is not told while a hold exists; the
+  hold's own `ended` event says it.
+- **A neighbor's extended link LSA for its link to us** counts as a
+  removal at S: it goes with the link.
+
+Measured on ospflab, 2026-12-09, `micro_loop_test.rb`, ospfd at every
+node, S's delay 3 s, 800 probes, times in ms from the failure:
+
+| Run | Repair | S's route moves | N2 converged | Looped | Lost |
+| --- | --- | --- | --- | --- | --- |
+| N2 held 2 s, S holds | 20 | 3063 | 2017 | 0 | 1 |
+| natural, S holds | 4 | 3055 | 57 | 0 | 0 |
+| N2 held 2 s, no hold (9a) | 10 | 55 | 2010 | 195 | 195 |
+
+The one probe lost with the hold was on S-E when it went down. S's SPF
+ran at 52 to 60 ms in each, and the kernel kept the repair until the
+delay.
+
+Found, not fixed: `EventLoop#run_until` on the fake clock spins for
+ever when its timeout is not a multiple of its step and the float
+sum falls short of it (`advance` of a few ulps leaves the clock where
+it was). The tests here use whole steps.
 
 ## Open questions for the owner
 

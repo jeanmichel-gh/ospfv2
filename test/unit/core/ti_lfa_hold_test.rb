@@ -26,11 +26,14 @@ class TestTiLfaHold < Test::Unit::TestCase
   P2P = { type: :p2p }.freeze
   D = '3.3.3.3/32'
   DELAY = 2.0
+  # Flexible algorithm 128 on the IGP metric, no constraints, D's FAD.
+  K = 128
+  FAD = { metric_type: 0, priority: 100, exclude_any: [], include_any: [], include_all: [], exclude_srlg: [] }.freeze
 
   # +n2_d+: N2's cost to D. +parallel+: a second S-N2 link. +x+: X,
   # 6.6.6.6, on two links from S, with [its cost from S, its cost to D].
   # +hold+: the delay.
-  def build(n2_d: 10, parallel: false, x: nil, hold: DELAY)
+  def build(n2_d: 10, parallel: false, x: nil, hold: DELAY, flex: false)
     @lab = CoreLab.new
     rids = { 'S' => '1.1.1.1', 'E' => '2.2.2.2', 'D' => '3.3.3.3', 'N2' => '4.4.4.4', 'N1' => '5.5.5.5', 'X' => '6.6.6.6' }
     links = [%w[S E 1], %w[E D 1], %w[S N2 1], %w[S N1 10], %w[N1 D 10], ['N2', 'D', n2_d.to_s]]
@@ -55,7 +58,9 @@ class TestTiLfaHold < Test::Unit::TestCase
     @r.each do |name, r|
       i = rids.keys.index(name) + 1
       r.opaque = true
-      r.segment_routing = { srgb: [16_000 + (1000 * i), 1_000], srlb: [15_000, 1_000], index: i }
+      sr = { srgb: [16_000 + (1000 * i), 1_000], srlb: [15_000, 1_000], index: i }
+      sr[:flex_algo] = { K => { participate: true, index: 100 + i, definition: name == 'D' ? FAD : nil } } if flex
+      r.segment_routing = sr
     end
     @s = @r['S']
     @kernel = Fib::Memory.new
@@ -66,6 +71,7 @@ class TestTiLfaHold < Test::Unit::TestCase
     @lab.start
     assert @lab.converge(@r.values, adjacent: links.map { [@r[_1[0]], @r[_1[1]]] }), @lab.log.last(20).join("\n")
     assert @lab.run_until(60) { @s.ti_lfa_backups&.routes&.[](D).is_a?(Core::TiLfa::Backups::Backup) }
+    assert @lab.run_until(60) { @s.ti_lfa_backups.flex[[K, D]].is_a?(Core::TiLfa::Backups::Backup) } if flex
     # RFC 8405's holddown and MinLSInterval behind us: the failure finds
     # SPF quiet and our router-LSA free to go at once.
     @lab.advance(11)
@@ -314,5 +320,43 @@ class TestTiLfaHold < Test::Unit::TestCase
     refute @s.ti_lfa_hold.proof
     both('S', 'X', link)
     assert @lab.run_until(0.5) { kernel.nil? }, kernel.inspect
+  end
+
+  # ---- a flexible algorithm ----
+
+  # 128's label route for D is held as algorithm 0's IP route is.
+  def test_algorithm_128_is_held
+    build(flex: true)
+    n = spf_runs
+    both('S', 'E')
+    assert after_spf(n)
+    h = @s.ti_lfa_hold
+    assert_includes h.flex.keys, [K, D]
+    assert_operator h.counts[K], :>=, 1
+    label = @s.sr_labels.flex_sids[[K, D]][:in_label]
+    b = h.flex[[K, D]]
+    assert_equal [[b.interface, b.gateway, b.labels]], hops(@kernel.labels[label]&.next_hops), "128's repair"
+    assert @lab.run_until(3) { @s.ti_lfa_hold.nil? }
+    assert_equal [@ifname[%w[S N2]].first], @kernel.labels[label].next_hops.map(&:first), "128's new tree"
+  end
+
+  # D's FAD changes during the hold. Rule 5 drops 128's held repair
+  # (docs/design/ti-lfa-flex-algo.md): its label route is withdrawn, first,
+  # though the repair's link is up and the fallbacks' proof is kept here.
+  def test_rule_5_withdraws_a_held_label_route
+    build(flex: true)
+    n = spf_runs
+    both('S', 'E')
+    assert after_spf(n)
+    label = @s.sr_labels.flex_sids[[K, D]][:in_label]
+    d = @r['D']
+    fad = FAD.merge(priority: 101)
+    @lab.loop.call { d.segment_routing = d.segment_routing.merge(flex_algo: { K => d.segment_routing[:flex_algo][K].merge(definition: fad) }) }
+    assert @lab.run_until(1) { @s.ti_lfa_hold&.state == :ended }
+    @s.ti_lfa_hold.proof = true
+    @lab.loop.call { @s.compute_labels }
+    assert_include @s.ti_lfa_backups.withdrawn, label
+    assert_nil @kernel.labels[label], 'withdrawn until SPF'
+    refute @s.ti_lfa_backups.flex_repairs.key?([K, D])
   end
 end

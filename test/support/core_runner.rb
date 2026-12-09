@@ -30,7 +30,8 @@
 # the Instance methods of those names read them.
 #
 # "ti_lfa": {"interfaces": {"toF": "link", "toN": "node"}} turns on TI-LFA
-# on those interfaces (docs/design/ti-lfa.md); STATE's ti_lfa gives each
+# on those interfaces (docs/design/ti-lfa.md); "hold": seconds holds a
+# repair after SPF (docs/design/ti-lfa-hold.md); STATE's ti_lfa gives each
 # route's backup by prefix: its interface, gateway, labels top first, case,
 # fallback, and the exit of an inter-area or external route; or {"ecmp": true}; or {"unprotected": reason}.
 #
@@ -131,6 +132,7 @@ if config[:ti_lfa]
   t = config[:ti_lfa]
   cfg = { interfaces: t.fetch(:interfaces).to_h { |k, v| [k.to_s, v.to_sym] } }
   cfg[:maximum_labels] = t[:maximum_labels] if t[:maximum_labels]
+  cfg[:hold] = t[:hold] if t[:hold]
   loop_.call { router.ti_lfa = cfg }
 end
 if config[:opaque_lsas]

@@ -11,7 +11,8 @@ require_relative '../support/micro_loop_lab'
 #
 # S takes its repair through N2, then its SPF installs the plain route
 # through N2, which has not converged and sends D's traffic back to S.
-# ospfd has no hold yet (step 9b), so this is what step 9b must remove.
+# With step 9b's hold (S_HOLD at S), S keeps the repair past N2's
+# convergence, and no probe loops.
 #
 # Two runs, as the design asks:
 # - with N2 held (N2_DELAY, RFC 8405's initial delay at N2), the loop
@@ -25,6 +26,8 @@ require_relative '../support/micro_loop_lab'
 # namespace tests.
 class TestMicroLoop < Test::Unit::TestCase
   N2_DELAY = 2.0
+  # S's hold: past N2's 2 s, with a second to spare.
+  S_HOLD = 3.0
 
   def setup
     ok, why = FrrLab.available?
@@ -39,9 +42,10 @@ class TestMicroLoop < Test::Unit::TestCase
     @lab&.stop
   end
 
-  def measure(frr: [], n2_delay: nil)
-    @lab = MicroLoopLab.new("ml#{Process.pid % 1000}", frr: frr, n2_delay: n2_delay).start
-    run = @lab.run
+  def measure(frr: [], n2_delay: nil, s_hold: nil)
+    @lab = MicroLoopLab.new("ml#{Process.pid % 1000}", frr: frr, n2_delay: n2_delay, s_hold: s_hold).start
+    # With a hold, the flow runs past its end.
+    run = @lab.run(count: s_hold ? 800 : 600)
     summary = run.summary
     puts "\n#{name}: #{JSON.generate(summary)}"
     [run, summary]
@@ -70,6 +74,36 @@ class TestMicroLoop < Test::Unit::TestCase
     assert_operator s[:example][:ttls_at_s].first, :>, s[:example][:ttls_at_n2].first
     assert_operator s[:example][:ttls_at_n2].first, :>, s[:example][:ttls_at_s][1]
     assert run.loop_proven?
+  end
+
+  # The hold, as the design asks (step 9b): S's SPF ran while N2 still
+  # sent D through S, S kept the repair until after N2 converged, no
+  # probe crossed S-N2 both ways, and none was lost once S had its
+  # repair: no more loss than the repair alone.
+  def assert_held(run, s)
+    assert_converged(run, s)
+    assert_not_empty run.s_spf_runs, "S's SPF ran"
+    assert_operator run.s_spf_runs.first.first, :<, s[:n2_converged_ms], "S's SPF ran before N2 converged"
+    assert_operator s[:s_spf_ms], :>, s[:n2_converged_ms], 'S kept the repair until after N2 converged'
+    assert_equal 0, s[:looped], 'no probe crossed S-N2 both ways'
+    late = run.lost.select { |n| (run.sent[n] - run.failed_at) * 1000 > s[:repair_ms] + (MicroLoopLab::INTERVAL * 1000) }
+    assert_empty late, 'no probe lost once S had its repair'
+  end
+
+  def test_core_hold_with_n2_held
+    assert_held(*measure(n2_delay: N2_DELAY, s_hold: S_HOLD))
+  end
+
+  def test_core_hold_natural
+    assert_held(*measure(s_hold: S_HOLD))
+  end
+
+  def test_frr_n2_hold_with_n2_held
+    assert_held(*measure(frr: ['N2'], n2_delay: N2_DELAY, s_hold: S_HOLD))
+  end
+
+  def test_frr_n2_hold_natural
+    assert_held(*measure(frr: ['N2'], s_hold: S_HOLD))
   end
 
   def test_core_micro_loop_with_n2_held
