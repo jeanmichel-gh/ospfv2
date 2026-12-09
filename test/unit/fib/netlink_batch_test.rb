@@ -159,4 +159,43 @@ class TestFibNetlinkBatch < Test::Unit::TestCase
     assert_nothing_raised { Timeout.timeout(5) { n.add_label(swap(16_001, 1)) } }
     assert_equal [nil], n.label_batch([[:add, swap(16_002, 1)]])
   end
+
+  # ---- the owner's review of #130 ----
+
+  # P1: a dump the kernel says was interrupted, or that ended in an error,
+  # is not a table to trust (docs.kernel.org, netlink intro, "Dump
+  # consistency").
+  def test_an_interrupted_dump_is_refused
+    k = FakeNetlink.new
+    n = nl(k)
+    (16_000...16_003).each { n.add_label(swap(_1, 1)) }
+    k.dump_intr = 1
+    e = assert_raise(F::Uncertain) { n.dump_labels }
+    assert_match(/interrupted/, e.message)
+    assert_equal 3, n.dump_labels.size, 'the next, clean dump is taken'
+  end
+
+  def test_a_dump_ending_in_an_error_is_refused
+    k = FakeNetlink.new
+    n = nl(k)
+    n.add_label(swap(16_000, 1))
+    k.dump_error = Errno::EBUSY
+    e = assert_raise(F::Error) { n.dump_labels }
+    assert_equal 'Device or resource busy', e.message
+  end
+
+  # P2: replies to other requests keep coming; ours never does. The
+  # deadline still ends the wait.
+  def test_the_deadline_holds_while_other_replies_keep_coming
+    k = FakeNetlink.new
+    k.stall = 0
+    k.noise = true
+    n = nl(k, timeout: 0.2)
+    t = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    assert_raise(F::Uncertain) { Timeout.timeout(3) { n.replace_label(swap(16_000, 1)) } }
+    assert_operator Process.clock_gettime(Process::CLOCK_MONOTONIC) - t, :<, 1
+    assert_raise(F::Uncertain) { Timeout.timeout(3) { n.label_batch([[:add, swap(16_001, 1)]]) } }
+    k.stall_dump = true
+    assert_raise(F::Uncertain) { Timeout.timeout(3) { n.dump_labels } }
+  end
 end

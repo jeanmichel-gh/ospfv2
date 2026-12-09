@@ -3,6 +3,8 @@
 require 'test/unit'
 require 'ospfv2/core'
 require 'ospfv2/fib'
+require 'ospfv2/fib/netlink'
+require 'support/fake_netlink'
 
 # The FIB manager's label routes in batches, and its recovery from a batch
 # whose outcome is not known (docs/design/ti-lfa-hold.md, step 9c, "A
@@ -138,5 +140,29 @@ class TestFibLabelBatchManager < Test::Unit::TestCase
     attach
     assert_equal wanted, kernel
     assert_equal [:add_label] * 5, backend.calls.map(&:first)
+  end
+
+  # The owner's review of #130, P1: after a delete batch whose send
+  # failed, the read-back is an interrupted dump that leaves out a label route the
+  # kernel still holds. It must not end the uncertainty, or that label
+  # route drops out of the manager's inventory and is never deleted.
+  # Over Fib::Netlink and a fake socket, so the dump's flags are real.
+  def test_an_interrupted_read_back_keeps_deletes_suppressed
+    fake = FakeNetlink.new
+    nl = Fib::Netlink.new(links: -> { { 'eth0' => 2 } }, socket: fake, timeout: 0.05)
+    @fib = Fib::Manager.new(loop: @loop, backend: nl, logger: ->(l, m) { @log << [l, m] }, reconcile: 3600)
+    want(16_000...16_010)
+    attach
+    assert_equal 10, fake.labels.size
+    want(16_005...16_010)  # 16000 to 16004 no longer wanted
+    fake.fail_send = fake.sends # the delete batch's send fails: uncertain
+    fake.dump_intr = 1          # the read-back leaves out 16000 and says so
+    @fib.sync
+    assert @fib.labels_uncertain?, 'an interrupted dump is no read-back'
+    assert_equal (16_000...16_010).to_a, fake.labels.keys.sort, 'nothing deleted while uncertain'
+    fake.fail_send = nil
+    @loop.run_until(10) { !@fib.labels_uncertain? }
+    refute @fib.labels_uncertain?
+    assert_equal (16_005...16_010).to_a, fake.labels.keys.sort, 'once read back cleanly, every unwanted one deleted'
   end
 end

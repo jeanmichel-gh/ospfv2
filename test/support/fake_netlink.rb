@@ -17,6 +17,11 @@ require 'io/wait'
 #   stall_dump      a dump's parts come, its NLMSG_DONE does not
 #   enobufs         the next receive raises ENOBUFS
 #   fail_send = 1   the second send (counting from 0) fails
+#   dump_intr = 1   the next dump leaves out its first label route and
+#                   flags its NLMSG_DONE NLM_F_DUMP_INTR, as the kernel
+#                   does when the table changed under it
+#   dump_error = Errno::EBUSY  the next dump's NLMSG_DONE carries an error
+#   noise           replies to no request of ours keep arriving
 class FakeNetlink
   RTM_NEWROUTE = 24
   RTM_DELROUTE = 25
@@ -25,12 +30,13 @@ class FakeNetlink
   NLMSG_DONE = 3
   NLM_F_MULTI = 0x2
   NLM_F_ACK = 0x4
+  NLM_F_DUMP_INTR = 0x10
   NLM_F_REPLACE = 0x100
   NLM_F_EXCL = 0x200
   NLM_F_CREATE = 0x400
 
   attr_reader :labels, :messages, :sends, :unread_at_send, :refuse, :held
-  attr_accessor :stall, :stall_dump, :enobufs, :fail_send
+  attr_accessor :stall, :stall_dump, :enobufs, :fail_send, :dump_intr, :dump_error, :noise
 
   def initialize
     @labels = {}       # label => body
@@ -42,6 +48,7 @@ class FakeNetlink
     @held = []
     @r, @w = IO.pipe
     @closed = false
+    @dump_intr = 0
   end
 
   def send(data, _flags, _addr)
@@ -59,7 +66,10 @@ class FakeNetlink
     data.bytesize
   end
 
-  def wait_readable(timeout) = @r.wait_readable(timeout) ? self : nil
+  def wait_readable(timeout)
+    return self if @noise
+    @r.wait_readable(timeout) ? self : nil
+  end
 
   def recv(_n)
     if @enobufs
@@ -72,6 +82,7 @@ class FakeNetlink
 
   def recv_nonblock(n, exception: true)
     return recv(n) if @enobufs || !@queue.empty?
+    return [36, NLMSG_ERROR, 0, 0xdead_beef, 0].pack('LSSLL') + [0].pack('l') + ("\0" * 16) if @noise
     raise IO::EAGAINWaitReadable, 'no reply queued' if exception
     :wait_readable
   end
@@ -93,8 +104,17 @@ class FakeNetlink
   def handle(type, flags, seq, body, header)
     case type
     when RTM_GETROUTE
-      @labels.each_value { |b| queue([16 + b.bytesize, RTM_NEWROUTE, NLM_F_MULTI, seq, 0].pack('LSSLL') + b) }
-      queue([20, NLMSG_DONE, NLM_F_MULTI, seq, 0].pack('LSSLL') + [0].pack('l')) unless @stall_dump
+      parts = @labels.values
+      done = NLM_F_MULTI
+      if @dump_intr.positive?
+        @dump_intr -= 1
+        parts = parts.drop(1)
+        done |= NLM_F_DUMP_INTR
+      end
+      err = @dump_error ? -@dump_error::Errno : 0
+      @dump_error = nil
+      parts.each { |b| queue([16 + b.bytesize, RTM_NEWROUTE, NLM_F_MULTI, seq, 0].pack('LSSLL') + b) }
+      queue([20, NLMSG_DONE, done, seq, 0].pack('LSSLL') + [err].pack('l')) unless @stall_dump
     when RTM_NEWROUTE, RTM_DELROUTE
       err = apply(type, flags, body)
       return if err.zero? && (flags & NLM_F_ACK).zero?

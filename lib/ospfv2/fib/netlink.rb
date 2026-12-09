@@ -33,6 +33,7 @@ module OSPFv2
       NLM_F_REQUEST = 0x1
       NLM_F_MULTI = 0x2
       NLM_F_ACK = 0x4
+      NLM_F_DUMP_INTR = 0x10
       NLM_F_REPLACE = 0x100
       NLM_F_EXCL = 0x200
       NLM_F_CREATE = 0x400
@@ -338,19 +339,28 @@ module OSPFv2
       end
 
       # Reads replies to +seq+ until the ack, an error or the end of a
-      # dump, for +timeout+ seconds at most.
+      # dump, for +timeout+ seconds at most. A dump is whole only if its
+      # NLMSG_DONE carries no error and no part of it is flagged
+      # NLM_F_DUMP_INTR: the table changed while it was read, so some
+      # routes may be missing (docs.kernel.org, netlink intro, "Dump
+      # consistency"). Neither is a table to trust.
       def collect(seq)
         out = []
+        intr = false
         deadline = now + @timeout
         loop do
           each_reply(receive(deadline)) do |type, flags, mseq, body|
             next unless mseq == seq
+            intr ||= (flags & NLM_F_DUMP_INTR).nonzero?
             case type
             when NLMSG_ERROR
               err = body.unpack1('l')
               raise Error, errno_message(err) unless err.zero?
               return out
             when NLMSG_DONE
+              err = body.bytesize >= 4 ? body.unpack1('l') : 0
+              raise Error, errno_message(err) unless err.zero?
+              raise Uncertain, 'dump interrupted (NLM_F_DUMP_INTR): the table changed while it was read' if intr
               return out
             else
               out << [type, body]
@@ -364,13 +374,16 @@ module OSPFv2
       # that does not come, and replies the receive buffer dropped
       # (ENOBUFS, netlink(7)), leave the outcome unknown: Fib::Uncertain.
       # The kernel answers a request while sending it, so a reply is
-      # usually there already: read first, wait only when it is not.
+      # usually there already: read first, wait only when it is not. The
+      # deadline is checked before every read, so replies to other
+      # requests, arriving without end, cannot keep the wait going.
       def receive(deadline)
         loop do
+          left = deadline - now
+          raise Uncertain, "no reply from the kernel within #{@timeout} s" if left <= 0
           data = @sock.recv_nonblock(RECV, exception: false)
           return data unless data == :wait_readable
-          left = deadline - now
-          raise Uncertain, "no reply from the kernel within #{@timeout} s" if left <= 0 || !@sock.wait_readable(left)
+          raise Uncertain, "no reply from the kernel within #{@timeout} s" unless @sock.wait_readable(left)
         end
       rescue Errno::ENOBUFS
         raise Uncertain, 'replies lost: the receive buffer overflowed (ENOBUFS)'

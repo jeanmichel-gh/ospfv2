@@ -716,6 +716,24 @@ Tests:
   changes, one by one and then batched from the same table, give the
   same outcomes and the same `ip -M route show`.
 
+From the owner's review of #130, 2026-12-09, two fixes, each with
+tests that failed before it:
+
+- **A dump that is not whole is no read-back.** A dump whose
+  NLMSG_DONE carries an error, or with a part flagged NLM_F_DUMP_INTR
+  (the table changed while it was read; docs.kernel.org, netlink
+  introduction, "Dump consistency"), now raises. The manager stays
+  uncertain and deletes nothing, so a label route the dump left out
+  cannot drop out of its inventory. Tests: an interrupted dump and a
+  failed one refused; over `Fib::Netlink` and the fake socket, a
+  delete batch whose send fails, then an interrupted read-back: no
+  label route deleted until a clean read-back, then every unwanted
+  one.
+- **The deadline is checked before every read**, not only when the
+  socket is empty. Before, replies to other requests arriving without
+  end kept a request waiting past it. Test: a missing ack amid a
+  steady stream of other replies, for a request, a batch and a dump.
+
 Each rule was broken once and its tests failed: no deadline on a read
 (four tests), no read-back after an uncertain batch (three), deletes
 while uncertain (one), a replace of a gone route not sent again as an
