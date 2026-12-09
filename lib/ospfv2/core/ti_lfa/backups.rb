@@ -134,6 +134,8 @@ module OSPFv2
           @flex_repairs = {}  # [N, dest] => Taken, its route and the Backup taken now
           @label_surviving = {} # N's in-label => its next hops the failure left
           @withdrawn = []     # N's in-labels with no route until SPF (rule 5)
+          @withdrawn_routes = [] # IP routes with no route until SPF (a hold)
+          @spf_hold = instance.respond_to?(:ti_lfa_hold) ? instance.ti_lfa_hold : nil
           @graphs = {}        # [area id, N] => N's graph
         end
 
@@ -167,7 +169,9 @@ module OSPFv2
           hold
           @algorithm = 0
           repair
+          apply_hold
           flex_repair
+          apply_flex_hold
           label_backups
           self
         end
@@ -227,11 +231,20 @@ module OSPFv2
         # [N, dest] => the Backup N's label route takes now.
         def flex_repairs = @flex_repairs.transform_values(&:backup)
 
+        # [N, dest] => Taken: N's route as it was, and the Backup it takes.
+        def flex_taken = @flex_repairs
+
+        # "p/len" of the IP routes withdrawn until SPF runs: held routes
+        # whose repair failed with no safe fallback
+        # (docs/design/ti-lfa-hold.md, "How the hold ends", check 4).
+        attr_reader :withdrawn_routes
+
         # All the FIB takes from here, to tell a change.
         def forwarding
           [installable, @repairs.transform_values { [_1.interface, _1.gateway, _1.labels] }.sort.to_h,
            @surviving.transform_values { |hops| hops.map(&:sort_key).sort }.sort.to_h, @label_repairs.sort.to_h,
-           @label_surviving.transform_values { |hops| hops.map(&:sort_key).sort }.sort.to_h, @withdrawn.sort]
+           @label_surviving.transform_values { |hops| hops.map(&:sort_key).sort }.sort.to_h, @withdrawn.sort,
+           @withdrawn_routes.sort]
         end
 
         # What the FIB installs: each backup's next hop and labels, by
@@ -394,6 +407,64 @@ module OSPFv2
               gone.map { [_1.interface, _1.gateway] }.uniq.each { @repaired_through[_1] += 1 }
             end
           end
+        end
+
+        # docs/design/ti-lfa-hold.md, "How the hold ends". A held route
+        # stays on its repair while the repair is valid, its interface up
+        # and its first hop not failed (check 2); else takes a safe
+        # fallback while the fallbacks' proof holds (check 3); else is
+        # withdrawn, IP and label route, until SPF gives it routes (check
+        # 4). While the hold runs and after it ended other than by its
+        # delay, until the next SPF run.
+        def apply_hold
+          h = @spf_hold or return
+          routes = @i.route_table.routes.values.to_h { [_1.dest_s, _1] }
+          ins = @i.sr_labels&.in_labels || {}
+          h.routes.each do |dest, b|
+            route = routes[dest] or next
+            if !failed?(b.interface, b.gateway)
+              @repairs[dest] = b
+            elsif !(hops = safe(h, dest, route.next_hops)).empty?
+              @surviving[dest] = hops
+            else
+              @withdrawn_routes << dest
+              ins[dest] && @withdrawn << ins[dest]
+            end
+          end
+        end
+
+        # The same for N's held label routes, after rule 5: a repair rule 5
+        # drops is withdrawn first, with no fallback tried
+        # (docs/design/ti-lfa-flex-algo.md, rule 5; check 1).
+        def apply_flex_hold
+          h = @spf_hold or return
+          sids = @i.sr_labels&.flex_sids || {}
+          trees = @i.respond_to?(:flex_trees) && @i.flex_trees || {}
+          h.flex.each do |(n, dest), b|
+            route = trees.select { |(_, m), _| m == n }.each_value.lazy.filter_map { |t| t.routes.each_value.find { _1.dest_s == dest } }.first
+            label = route && sids.dig([n, dest], :in_label) or next
+            @algorithm = n
+            c = recheck(route, b.dup)
+            @algorithm = 0
+            if !c.is_a?(Backup)
+              @withdrawn << label
+            elsif !failed?(c.interface, c.gateway)
+              @flex_repairs[[n, dest]] = Taken.new(route, c)
+            elsif !(hops = safe(h, [n, dest], route.next_hops)).empty?
+              @label_surviving[label] = hops
+            else
+              @withdrawn << label
+            end
+          end
+          @withdrawn.uniq!
+        end
+
+        # A held route's safe fallbacks among +now+, its next hops, that are
+        # alive; none once a change voided their proof.
+        def safe(hold, key, now)
+          return [] unless hold.proof
+
+          (hold.fallbacks[key] || []).select { |x| now.include?(x) && !failed?(x.interface, x.gateway) }
         end
 
         # The failure of +iface+: our link to the neighbor, or to the

@@ -30,7 +30,7 @@ module OSPFv2
         when :statistics then statistics(data)
         when :segment_routing then segment_routing(data)
         when :labels then labels(data)
-        when :ti_lfa then ti_lfa(data)
+        when :ti_lfa then ti_lfa(data, style)
         when :flex_algo then style == :ios ? ios_flex_algo(data) : junos_flex_algo(data)
         when :backups then backups(data)
         when :routes
@@ -647,10 +647,11 @@ module OSPFv2
       # "show ospf backup coverage", "show ip ospf fast-reroute
       # prefix-summary": per area, each protected interface, per
       # algorithm (docs/design/ti-lfa-flex-algo.md).
-      def ti_lfa(t)
+      def ti_lfa(t, style = :junos)
         return 'TI-LFA is off' unless t['enabled']
         out = ["TI-LFA, at most #{t['maximum_labels']} labels; " \
                "backups #{t['kernel'] ? 'in the kernel' : 'computed, not installed'}"]
+        out.concat(style == :ios ? ios_hold(t) : junos_hold(t))
         widths = [10, 22, 5, -4, -9, -5, -8, 0]
         t['areas'].each do |area, a|
           out << '' << "Area #{area}: #{a['trees']} trees, #{ms(a['milliseconds'])} ms"
@@ -662,6 +663,38 @@ module OSPFv2
           end
         end
         out.join("\n")
+      end
+
+      # The hold, docs/design/ti-lfa-hold.md: Junos's microloop-avoidance
+      # post-convergence-path, its local case.
+      def junos_hold(t)
+        return [] unless (d = t['hold_delay_ms'])
+
+        out = ["Microloop avoidance: post-convergence-path, delay #{d} ms (local link down only)"]
+        h = t['hold'] or return out
+        n = h['routes'].values.sum
+        f = h['failure']
+        what = "#{n} route#{n == 1 ? '' : 's'}, failure #{f['interface']} #{f['neighbor']} (#{f['mode']})"
+        out << if h['state'] == 'holding'
+                 "  Holding #{what} on the repair, #{format('%.3f', h['remaining_ms'] / 1000.0)} s left"
+               else
+                 "  Hold ended (#{h['reason']}): #{what}, waiting for SPF"
+               end
+      end
+
+      def ios_hold(t)
+        return [] unless (d = t['hold_delay_ms'])
+
+        out = ["Microloop avoidance: enabled, post-convergence path, delay #{d} msec, local link down"]
+        h = t['hold'] or return out
+        n = h['routes'].values.sum
+        f = h['failure']
+        out << if h['state'] == 'holding'
+                 "  Holding #{n} prefixes on the repair after #{f['interface']} #{f['neighbor']} down, " \
+                   "#{h['remaining_ms']} msec remaining"
+               else
+                 "  Hold stopped (#{h['reason']}) after #{f['interface']} #{f['neighbor']} down, #{n} prefixes wait for SPF"
+               end
       end
 
       # "show ospf backup spf", "show ip ospf rib": each route TI-LFA

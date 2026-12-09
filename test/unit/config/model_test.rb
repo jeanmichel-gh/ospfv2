@@ -238,7 +238,7 @@ class TestConfigModel < Test::Unit::TestCase
   def test_post_convergence_lfa
     m = model("#{SPR} node-segment ipv4-index 1", "#{BSO} use-post-convergence-lfa",
               "#{BSO} use-source-packet-routing", PCL, 'set protocols ospf area 0 interface eth2')
-    assert_equal({ interfaces: { 'eth1' => :link }, maximum_labels: 30 }, m.ti_lfa)
+    assert_equal({ interfaces: { 'eth1' => :link }, maximum_labels: 30, hold: nil }, m.ti_lfa)
     m = model(SPR, "#{BSO} use-post-convergence-lfa", "#{BSO} use-source-packet-routing", "#{BSO} maximum-labels 5", PCL)
     assert_equal 5, m.ti_lfa[:maximum_labels]
     assert_nil model(SPR, "#{BSO} use-post-convergence-lfa").ti_lfa, 'no interface asks for it'
@@ -266,6 +266,23 @@ class TestConfigModel < Test::Unit::TestCase
     t = Tree.new
     assert_match(/not within range \(2..30\)/, t.load("#{BSO} maximum-labels 31").join)
     assert_match(/not within range \(2..30\)/, t.load("#{BSO} maximum-labels 1").join)
+  end
+
+  # Junos's microloop-avoidance post-convergence-path delay, its local
+  # case: the hold (docs/design/ti-lfa-hold.md, "Configuration"). In
+  # milliseconds, 100 to 60000, off when absent; in seconds in the model.
+  MLA = 'set protocols ospf spf-options microloop-avoidance post-convergence-path delay'
+
+  def test_microloop_avoidance_delay
+    m = model(SPR, "#{BSO} use-post-convergence-lfa", "#{BSO} use-source-packet-routing", PCL, "#{MLA} 5000")
+    assert_equal 5.0, m.ti_lfa[:hold]
+    assert_include Tree.parse("#{MLA} 100").to_set(hide: false), "#{MLA} 100"
+    t = Tree.new
+    assert_match(/not within range \(100..60000\)/, t.load("#{MLA} 99").join)
+    assert_match(/not within range \(100..60000\)/, t.load("#{MLA} 60001").join)
+    m = model(SPR, "#{MLA} 5000")
+    assert_nil m.ti_lfa
+    assert_include m.warnings, 'spf-options microloop-avoidance: no interface has post-convergence-lfa, so no repair is held'
   end
 
   def test_post_convergence_lfa_on_a_passive_interface_is_a_warning

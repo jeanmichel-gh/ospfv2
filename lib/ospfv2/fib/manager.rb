@@ -250,8 +250,13 @@ module OSPFv2
         ti = @instance.respond_to?(:ti_lfa_backups) ? @instance.ti_lfa_backups : nil
         backups = @backups_on ? ti&.routes : nil
         out = {}
+        # A held route whose repair failed with no safe fallback is out of
+        # the kernel until SPF runs (docs/design/ti-lfa-hold.md, "How the
+        # hold ends", check 4).
+        withdrawn = ti.respond_to?(:withdrawn_routes) ? ti.withdrawn_routes : []
         @instance.routes.each_value do |r|
           next if r.next_hops.empty? || r.next_hops.any? { |h| h.gateway.nil? }
+          next if withdrawn.include?(r.dest_s)
           hops = (ti&.surviving&.[](r.dest_s) || r.next_hops).map do |h|
             label = sr&.out_label(r.dest_s, h)
             [h.interface, h.gateway, label == IMPLICIT_NULL ? nil : label]

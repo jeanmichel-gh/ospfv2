@@ -306,8 +306,20 @@ module OSPFv2
             [Core::Addr.to_s(aid), { trees: run.trees, milliseconds: (run.seconds * 1000).round(1), protecting: rows }]
           end
           { enabled: true, kernel: @daemon.fib&.backups_on == true, maximum_labels: cfg[:maximum_labels], interfaces: cfg[:interfaces].keys,
-            areas: areas }
+            areas: areas, hold_delay_ms: cfg[:hold] && (cfg[:hold] * 1000).round, hold: hold_view(r) }
         end
+      end
+
+      # The hold (docs/design/ti-lfa-hold.md, "What it shows"): until when,
+      # the held routes per algorithm, the failure; +state+ holding, or
+      # ended and waiting for SPF, with why. nil when none.
+      def hold_view(r)
+        h = r.respond_to?(:ti_lfa_hold) && r.ti_lfa_hold or return nil
+        a = h.failure.adjacencies.first
+        left = h.holding? ? [((h.until - @daemon.loop.clock.now) * 1000).round, 0].max : nil
+        { until: h.until_wall.utc.iso8601(3), remaining_ms: left, routes: h.counts,
+          failure: { interface: a[:interface], neighbor: Core::Addr.to_s(a[:neighbor]), mode: h.failure.mode.to_s },
+          state: h.state.to_s, reason: h.reason&.to_s }.compact
       end
 
       private

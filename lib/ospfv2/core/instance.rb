@@ -99,9 +99,15 @@ module OSPFv2
         @ti_lfa_routes = nil # what of the backups the FIB installs, to tell a change
         # Adjacencies lost while their interface stays up, until the
         # neighbor is Full again: [interface name, neighbor address] =>
-        # { router_id:, reason:, told: }. TI-LFA repairs the routes still
+        # { router_id:, reason:, told:, link: }, +link+ the interface's
+        # address, mask and DR then. TI-LFA repairs the routes still
         # through one (docs/design/ti-lfa-repair-on-detection.md).
         @failed_adjacencies = {}
+        # docs/design/ti-lfa-hold.md, Part A: the hold now (TiLfa::Hold),
+        # the database the last SPF run read, and the running one's input.
+        @ti_lfa_hold = nil
+        @spf_snapshot = nil
+        @hold_input = nil
         @sr_found = []     # findings already announced (sr_finding)
         @flex_algo = {}    # area id => { algorithm => row } (FlexAlgo), the last selection
         @flex_definitions = {} # area id => { algorithm => winning Fad }, those ospfd takes part in
@@ -353,6 +359,7 @@ module OSPFv2
         before = @sr_labels && [@sr_labels.entries, @sr_labels.out_labels]
         @sr_labels = @sr && @opaque ? SrLabels.new(self).build : nil
         flex_routes
+        consider_hold if spf
         after = @sr_labels && [@sr_labels.entries, @sr_labels.out_labels]
         backups = compute_backups
         @route_listeners.each { |l| l.call(Spf::Diff.new([], [], [])) } if notify && (before != after || backups)
@@ -363,22 +370,30 @@ module OSPFv2
       end
 
       # TI-LFA (docs/design/ti-lfa.md), or nil for off:
-      #   { interfaces: { "eth1" => :link }, maximum_labels: 30 }
-      # Its backups need SR: they are SR labels.
+      #   { interfaces: { "eth1" => :link }, maximum_labels: 30, hold: 5.0 }
+      # Its backups need SR: they are SR labels. +hold+: the delay in
+      # seconds a repair is held after SPF, or nil for none
+      # (docs/design/ti-lfa-hold.md, "Configuration").
       attr_reader :ti_lfa
+
+      # The hold that runs now, or ended and waits for the next SPF run
+      # (TiLfa::Hold), or nil.
+      attr_reader :ti_lfa_hold
 
       # The backups of the last calculation (TiLfa::Backups), or nil.
       attr_reader :ti_lfa_backups
 
       # Adjacencies that went from Full and have not come back, until no
       # route goes through them (end_failures):
-      # [interface name, neighbor address] => { router_id:, reason:, told: }.
+      # [interface name, neighbor address] => { router_id:, reason:, told:, link: }.
       attr_reader :failed_adjacencies
 
       def ti_lfa=(cfg)
+        was = @ti_lfa
         @ti_lfa = cfg && { interfaces: cfg[:interfaces].dup.freeze,
-                           maximum_labels: cfg[:maximum_labels] || TiLfa::MAX_DEPTH }.freeze
+                           maximum_labels: cfg[:maximum_labels] || TiLfa::MAX_DEPTH, hold: cfg[:hold] }.freeze
         return unless @running
+        end_hold(:config) if was != @ti_lfa
         @route_listeners.each { |l| l.call(Spf::Diff.new([], [], [])) } if compute_backups
       end
 
@@ -388,7 +403,7 @@ module OSPFv2
       def compute_backups
         on = @ti_lfa && @sr_labels && !@ti_lfa[:interfaces].empty?
         end_failures
-        @ti_lfa_backups = on ? TiLfa::Backups.new(self, **@ti_lfa, previous: @ti_lfa_backups).compute : nil
+        @ti_lfa_backups = on ? TiLfa::Backups.new(self, **@ti_lfa.except(:hold), previous: @ti_lfa_backups).compute : nil
         was = @ti_lfa_backups_repairs || {}
         routes = @ti_lfa_backups&.forwarding
         changed = routes != @ti_lfa_routes
@@ -405,6 +420,194 @@ module OSPFv2
       def end_failures
         through = @route_table.routes.each_value.flat_map { |r| r.next_hops.map { [_1.interface, _1.gateway] } }.uniq
         @failed_adjacencies.delete_if { |key, f| f[:told] && !through.include?(key) }
+      end
+
+      # ---- holding the repair (docs/design/ti-lfa-hold.md, Part A) ----
+
+      # After each SPF run, its trees and label table in, before the
+      # backups. A hold still running ends: something changed, or SPF
+      # would not have run. A new one starts when the run's only change,
+      # against the database the last run read, is one local failure
+      # ("When"), and SPF moved a route that is on a repair now to a new
+      # primary that was not loop-free ("Which routes"). Not after a hold
+      # that ended other than by its delay: that run follows a second
+      # change, not one local failure.
+      def consider_hold
+        snap, prev_table = @hold_input
+        was = @ti_lfa_hold
+        @ti_lfa_hold = nil
+        if was&.holding?
+          was.end!(:change)
+          announce_hold_end(was)
+        end
+        prev = @spf_snapshot
+        delay = @ti_lfa&.[](:hold)
+        return if was || !delay || !snap || !prev || !prev_table || !@ti_lfa_backups
+
+        failure = local_failure or return
+        return unless TiLfa::Correlation.changes(prev, snap).all? { failure.covers?(_1) }
+
+        routes, flex, fallbacks = held_routes(prev, prev_table)
+        return if routes.empty? && flex.empty?
+
+        h = TiLfa::Hold.new(delay: delay, now: @loop.clock.now, started: @loop.clock.wall, failure: failure,
+                            routes: routes, flex: flex, fallbacks: fallbacks, snapshot: snap)
+        h.timer = @loop.after(delay, :ti_lfa_hold) { hold_timed_out(h) }
+        @ti_lfa_hold = h
+        announce_hold(h)
+      end
+
+      # The failed adjacencies as one local failure (TiLfa::Failure): all
+      # on one interface with TI-LFA, or under node protection all to one
+      # neighbor. nil for none, or for more than one failure.
+      def local_failure
+        keys = @failed_adjacencies.keys
+        return nil if keys.empty? || !keys.all? { |n, _| @ti_lfa[:interfaces].key?(n) }
+
+        names = keys.map(&:first).uniq
+        rids = keys.map { @failed_adjacencies[_1][:router_id] }.uniq
+        node = names.all? { @ti_lfa[:interfaces][_1] == :node }
+        return nil unless names.size == 1 || (node && rids.size == 1)
+
+        adjs = keys.map do |name, addr|
+          f = @failed_adjacencies[[name, addr]]
+          l = f[:link]
+          { interface: name, address: l[:address], network: l[:address] & l[:mask], mask: l[:mask],
+            neighbor: f[:router_id], gateway: addr, dr: l[:dr] }
+        end
+        TiLfa::Failure.new(@router_id, adjs, node ? :node : :link)
+      end
+
+      # The routes to hold, from the repairs taken before this run: [IP
+      # routes "p/len" => Backup, label routes [N, "p/len"] => Backup, and
+      # each one's safe fallbacks].
+      def held_routes(prev, prev_table)
+        b = @ti_lfa_backups
+        graphs = {}
+        old = prev_table.routes.each_value.to_h { [_1.dest_s, _1] }
+        now = @route_table.routes.each_value.to_h { [_1.dest_s, _1] }
+        routes = {}
+        flex = {}
+        fallbacks = {}
+        b.repairs.each do |dest, rep|
+          kept = staged(now[dest], old[dest]&.next_hops, graphs, prev, nil) or next
+          routes[dest] = rep
+          fallbacks[dest] = kept
+        end
+        b.flex_taken.each do |(n, dest), taken|
+          kept = staged(flex_route(n, dest), taken.route.next_hops, graphs, prev, n) or next
+          flex[[n, dest]] = taken.backup
+          fallbacks[[n, dest]] = kept
+        end
+        [routes, flex, fallbacks]
+      end
+
+      # N's route to +dest+ in its tree now, in whichever area has it.
+      def flex_route(n, dest)
+        @flex_trees.each { |(_, m), t| m == n && (r = t.routes.each_value.find { _1.dest_s == dest }) and return r }
+        nil
+      end
+
+      # A route SPF moved off a repair: nil when it is not held (no route,
+      # not moved, or each new first hop N loop-free before the failure:
+      # install it now, RFC 5286 section 4.1 a); else its safe fallbacks,
+      # the next hops it had before and still has, and those of its new
+      # ones that are loop-free. RFC 5286 Inequality 1 on the previous
+      # SPF's database, +prev+; for algorithm N on N's graph.
+      def staged(route, before, graphs, prev, n)
+        return nil unless route && before
+
+        now = route.next_hops
+        return nil if now.map(&:sort_key).sort == before.map(&:sort_key).sort
+
+        hops = now.filter_map { |h| (rid = neighbor_id(h)) && [h, rid] }
+        graph = graphs.fetch([route.area, n]) { graphs[[route.area, n]] = hold_graph(prev, route.area, n) }
+        free = route.advr && graph ? TiLfa.loop_free(graph, [:router, @router_id], [:router, route.advr], hops).map(&:first) : []
+        return nil if free.size == now.size
+
+        (before & now) | free
+      end
+
+      def hold_graph(prev, aid, n)
+        lsas = prev[aid]&.values or return nil
+        return TiLfa::Graph.from_area(lsas) if n.nil?
+
+        calc = @flex_calculations[[aid, n]] or return nil
+        TiLfa::Graph.from_area(lsas, algorithm: calc)
+      end
+
+      # The router ID of the neighbor a next hop goes to.
+      def neighbor_id(hop)
+        i = @interfaces[hop.interface] or return nil
+        i.neighbors.each_value.find { _1.address == hop.gateway }&.router_id
+      end
+
+      # Anything but the delay ends the hold ("How the hold ends"): the
+      # staged primaries are dropped, and each held route keeps a valid
+      # repair, takes a safe fallback, or is withdrawn, until the next SPF
+      # run (TiLfa::Backups#apply_hold). +reason+: :change, :failure or
+      # :config.
+      def end_hold(reason)
+        h = @ti_lfa_hold
+        return unless h&.holding?
+
+        h.end!(reason)
+        announce_hold_end(h)
+        schedule_labels
+      end
+
+      # RFC 5286 section 4.1 b: the delay ran out with nothing changed, or
+      # the hold would have ended another way. Each staged primary goes in.
+      def hold_timed_out(hold)
+        return unless @ti_lfa_hold.equal?(hold) && hold.holding?
+
+        hold.end!(:delay)
+        @ti_lfa_hold = nil
+        announce_hold_end(hold)
+        @route_listeners.each { |l| l.call(Spf::Diff.new([], [], [])) } if compute_backups
+      end
+
+      # An LSA changed while a hold runs or waits for SPF. Part of the
+      # failure, against the database the hold's SPF run read: nothing.
+      # Else the hold ends, and a change that is not only a removal of our
+      # links voids the fallbacks' proof.
+      def hold_lsa_changed(lsa, _old, area)
+        h = @ti_lfa_hold or return
+
+        scope = area ? area.id : :as
+        changes = TiLfa::Correlation.between(area&.id, lsa.key, h.snapshot.dig(scope, lsa.key), lsa)
+        return if changes.all? { h.failure.covers?(_1) }
+
+        subnets = @interfaces.each_value.map { [_1.address & _1.mask, _1.mask] }
+        h.proof &&= changes.all? { TiLfa::Correlation.removal_at?(_1, @router_id, subnets) }
+        h.holding? ? end_hold(:change) : schedule_labels
+      end
+
+      # An adjacency left Full while a hold runs. A held route's repair
+      # out of it fails alone: that route is checked again, the hold goes
+      # on. Any other is a second local failure, which ends it.
+      def hold_adjacency_failed(key)
+        h = @ti_lfa_hold or return
+        return if h.repair_through?(*key)
+
+        end_hold(:failure) if h.holding?
+      end
+
+      def announce_hold(h)
+        h.counts.each do |k, n|
+          log(:info, nil, "TI-LFA: #{k.zero? ? '' : "algorithm #{k}: "}holding #{n} route#{n == 1 ? '' : 's'} on " \
+                          "#{n == 1 ? 'its' : 'their'} repair for #{(h.delay * 1000).round} ms after SPF " \
+                          '(RFC 5286 section 4.1)',
+              kind: :ti_lfa, repair: { held: true, routes: n, until: h.until_wall.utc.iso8601(3), algorithm: k })
+        end
+      end
+
+      def announce_hold_end(h)
+        h.counts.each do |k, n|
+          log(:info, nil, "TI-LFA: #{k.zero? ? '' : "algorithm #{k}: "}hold over (#{h.reason}), " \
+                          "#{n} route#{n == 1 ? '' : 's'}#{h.reason == :delay ? ' go to the new primary' : ' wait for SPF'}",
+              kind: :ti_lfa, repair: { ended: true, reason: h.reason.to_s, routes: n, algorithm: k })
+        end
       end
 
       # The ti_lfa event when a failure is repaired, once per failure, and
@@ -449,7 +652,8 @@ module OSPFv2
           log(:info, nil, "TI-LFA: algorithm #{k}: repair over, its tree moved #{list.size} label route#{list.size == 1 ? '' : 's'}",
               kind: :ti_lfa, repair: { ended: true, routes: list.size, algorithm: k })
         end
-        return unless now.empty? && !was.empty?
+        # A hold that ended early tells its own end; its routes wait for SPF.
+        return unless now.empty? && !was.empty? && !@ti_lfa_hold
         log(:info, nil, "TI-LFA: repair over, SPF moved #{was.size} route#{was.size == 1 ? '' : 's'}",
             kind: :ti_lfa, repair: { ended: true, routes: was.size, algorithm: 0 })
       end
@@ -518,6 +722,7 @@ module OSPFv2
       end
 
       def segment_routing=(sr)
+        end_hold(:config) if @running && @sr != sr&.dup&.freeze
         flex_was = @sr&.[](:flex_algo)
         @sr = sr&.dup&.freeze
         @adj_labels.clear unless @sr && @adj_labels.values.all? { in_block?(_1, @sr[:srlb]) }
@@ -940,7 +1145,12 @@ module OSPFv2
         if new == :full
           @failed_adjacencies.delete(key)
         elsif old == :full
-          @failed_adjacencies[key] = { router_id: nbr.router_id, reason: event.to_s, told: false }
+          hold_adjacency_failed(key)
+          i = nbr.iface
+          # The interface as it was: one that lost carrier is gone by the
+          # time SPF runs, and the hold's correlation needs its link.
+          @failed_adjacencies[key] = { router_id: nbr.router_id, reason: event.to_s, told: false,
+                                       link: { address: i.address, mask: i.mask, dr: i.p2p? ? nil : i.dr } }
           schedule_labels if @ti_lfa&.dig(:interfaces)&.key?(nbr.iface.name)
         end
       end
@@ -1184,6 +1394,9 @@ module OSPFv2
         return unless @running
         started = @loop.clock.wall
         t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        # The database this run reads, for the next run to compare against
+        # (docs/design/ti-lfa-hold.md, "When"), while a hold is configured.
+        snap = @ti_lfa&.[](:hold) ? TiLfa::Correlation.snapshot(self) : nil
         table = Spf.run(router_id: @router_id, areas: spf_areas, externals: @as_lsdb.live.select { _1.type == 5 },
                          max_paths: @max_paths)
         @stats[:spf_runs] += 1
@@ -1191,7 +1404,10 @@ module OSPFv2
         # in the topology events at its end, not one by one.
         @computing = true
         prev = @route_table
+        @hold_input = [snap, prev]
         replace_routes(table, reasons, Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0, started: started)
+        @hold_input = nil
+        @spf_snapshot = snap
         update_virtual_links(table)
         # Summaries and externals depend on the table and on how we sit in
         # our areas. When neither changed, there is nothing to redo: with
@@ -1344,6 +1560,7 @@ module OSPFv2
         @own.each { |sk, o| out << [lsa_owner(sk), :ls_refresh, o[:refresh]] if o[:refresh] }
         @deferred.each { |sk, t| out << [lsa_owner(sk), :min_ls_interval, t] }
         @spf.timers.each { |n, t| out << [{ kind: 'spf' }, n, t] }
+        out << [{ kind: 'ti_lfa' }, :ti_lfa_hold, @ti_lfa_hold.timer] if @ti_lfa_hold&.timer
         out
       end
 
@@ -1517,8 +1734,9 @@ module OSPFv2
         @translating.key?(area.id)
       end
 
-      def lsdb_changed(lsa, _old, area = nil)
+      def lsdb_changed(lsa, old, area = nil)
         return unless @running
+        hold_lsa_changed(lsa, old, area)
         # Opaque LSAs run no SPF: only the label table reads them. But the
         # ones flex-algo's selection and trees read, a Router Information
         # LSA (FADs, SR-Algorithm) and an extended link LSA (the ASLA),
