@@ -261,13 +261,19 @@ module OSPFv2
       BACKUP_OFFSET = 100 # as Fib::Manager; checked by a test
 
       # TI-LFA (docs/design/ti-lfa.md, "Configuration"): { interfaces: {
-      # name => :link }, maximum_labels: }, or nil when no interface has
+      # name => :link }, maximum_labels:, hold: }, or nil when no interface has
       # post-convergence-lfa. As Junos, it needs backup-spf-options
       # use-post-convergence-lfa and use-source-packet-routing; and
-      # source-packet-routing, since the backups are SR labels.
+      # source-packet-routing, since the backups are SR labels. +hold+: spf-
+      # options microloop-avoidance post-convergence-path delay, in
+      # seconds, or nil (docs/design/ti-lfa-hold.md).
       def ti_lfa_options(data, areas)
         names = areas.flat_map { |_, a| (a['interface'] || {}).select { |_, i| i.key?('post-convergence-lfa') }.keys }
-        return nil if names.empty?
+        delay = data.dig('protocols', 'ospf', 'spf-options', 'microloop-avoidance', 'post-convergence-path', 'delay')
+        if names.empty?
+          @warnings << 'spf-options microloop-avoidance: no interface has post-convergence-lfa, so no repair is held' if delay
+          return nil
+        end
         opts = data.dig('protocols', 'ospf', 'backup-spf-options') || {}
         where = "interface #{names.join(', ')}: post-convergence-lfa"
         @errors << "#{where} needs backup-spf-options use-post-convergence-lfa" unless opts['use-post-convergence-lfa']
@@ -288,7 +294,7 @@ module OSPFv2
           (a['interface'] || {}).each { |n, i| h[n] = i.dig('post-convergence-lfa', 'node-protection') ? :node : :link }
         end
         { interfaces: names.to_h { [_1, modes[_1]] }.freeze,
-          maximum_labels: opts['maximum-labels'] || MAXIMUM_LABELS }.freeze
+          maximum_labels: opts['maximum-labels'] || MAXIMUM_LABELS, hold: delay && delay / 1000.0 }.freeze
       end
 
       LINK_ATTRIBUTES = %w[admin-group delay-metric te-metric srlg].freeze

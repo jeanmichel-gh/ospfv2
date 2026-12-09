@@ -81,7 +81,9 @@ core/                the router. instance.rb is one router; interface,
                      each area's winning FAD and whether ospfd
                      takes part (RFC 9350); ti_lfa.rb,
                      ti_lfa/graph.rb and ti_lfa/backups.rb, TI-LFA's
-                     repairs and each route's backup (RFC 9855)
+                     repairs and each route's backup (RFC 9855);
+                     ti_lfa/hold.rb, holding a repair after SPF
+                     (RFC 5286 4.1)
 fault.rb             OSPFv2::Fault: opaque, SR and flex-algo LSAs wrong on purpose,
                      one per Validation rule; the simulator floods them.
                      fault/ti_lfa.rb, TI-LFA's topologies, each with
@@ -249,7 +251,8 @@ others the code cites:
 | 9350 | flex-algo: the FAD and its sub-TLVs, the FAPM, their findings, the selection, the calculation and labels | `core/router_information.rb`, `core/extended.rb`, `core/validation.rb`, `core/flex_algo.rb`, `core/spf.rb`, `core/sr_labels.rb`, `fault.rb`, `fault/flex_algo.rb`, `dissect.rb` |
 | 4915 | multi-topology metrics | `ie/`, `lsa/external.rb` |
 | 1071 | the packet checksum | `core/wire.rb`, `core/auth.rb` |
-| 9855, 5286, 6987 | TI-LFA; LFA's broadcast and costed-out cases; MaxLinkMetric | `core/ti_lfa.rb`, `core/ti_lfa/graph.rb`, `core/ti_lfa/backups.rb` |
+| 9855, 5286, 6987 | TI-LFA; LFA's broadcast and costed-out cases, and 4.1's micro-loop; MaxLinkMetric | `core/ti_lfa.rb`, `core/ti_lfa/graph.rb`, `core/ti_lfa/backups.rb`, `core/ti_lfa/hold.rb` |
+| 8333 | micro-loop avoidance, the local convergence delay | `core/ti_lfa/hold.rb`, `core/instance.rb` |
 
 Also cited in passing: RFC 1583 (the compatibility flag), RFC 1793
 (DoNotAge), RFC 4811 (the DD R bit, ignored), RFC 3623 and 4970 (opaque
@@ -616,7 +619,9 @@ and the packets at the PLR, built (#127)), holding the alternate
 and faster daemon-driven MPLS failover (designed in
 `docs/design/ti-lfa-hold.md`: approved 2026-12-08, 9a, 9b and
 9c, and its questions as recommended; 9a, the micro-loop proven
-probe by probe on RFC 5286 Figure 5, ospfd or FRR as N2, built). Open: a label route's backup that the kernel holds and takes
+probe by probe on RFC 5286 Figure 5, ospfd or FRR as N2, built;
+9b, the hold, built: `spf-options microloop-avoidance
+post-convergence-path delay`). Open: a label route's backup that the kernel holds and takes
 alone, as for IP; Linux 7.0 has nowhere to put one (measured there). It ports isisd's graph and
 computation, reads OSPF's areas, network vertices and extended link
 Adj-SIDs, and installs IP backups in the kernel as isisd does. It holds flex-algo's step 10,

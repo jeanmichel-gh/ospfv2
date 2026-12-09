@@ -516,6 +516,7 @@ set protocols ospf backup-spf-options use-source-packet-routing
 set protocols ospf backup-spf-options maximum-labels 30
 set protocols ospf area 0 interface eth1 post-convergence-lfa
 set protocols ospf area 0 interface eth2 post-convergence-lfa node-protection
+set protocols ospf spf-options microloop-avoidance post-convergence-path delay 5000
 ```
 
 | Statement | What |
@@ -525,6 +526,7 @@ set protocols ospf area 0 interface eth2 post-convergence-lfa node-protection
 | `backup-spf-options use-post-convergence-lfa` | required with it, as on Junos |
 | `backup-spf-options use-source-packet-routing` | required with it: the repairs are SR labels |
 | `backup-spf-options maximum-labels` | the most labels a backup pushes, 2 to 30, default 30 |
+| `spf-options microloop-avoidance post-convergence-path delay` | hold a repair after SPF, 100 to 60000 ms; off when absent (below) |
 
 A commit with `post-convergence-lfa` and without the other two, or without
 `source-packet-routing`, is refused by name. `maximum-labels` is ospfd's range: Junos's
@@ -594,6 +596,25 @@ row `repair: true`, and the `ti_lfa` event says when a repair starts and ends
 (`repair`). ospf-cli says "TI-LFA repair until SPF" on the route's line. In ospf-cli: `show ospf backup
 coverage` and `show ospf backup spf`, or `show ip ospf fast-reroute prefix-summary` and
 `show ip ospf rib`.
+
+**Holding the repair** (`docs/design/ti-lfa-hold.md`). When SPF moves a route off its
+repair, a neighbor that has not converged yet can send the traffic back: a micro-loop
+(RFC 5286 section 4.1, its Figure 5). With `spf-options microloop-avoidance
+post-convergence-path delay`, ospfd keeps such a route on its repair in the kernel, IP
+and label route, for the delay. Only after an SPF run whose one change, against the
+database the last run read, is one local failure; and only for a route whose new next
+hops were not loop-free before the failure (RFC 5286 Inequality 1). A route with no
+repair, or whose new primary was loop-free, goes in at once. It is Junos's statement,
+its local case only: a local link down, not remote events or link up. The routing table
+takes SPF's routes at once; only the kernel waits. Anything else that changes ends the
+hold: the routes stay on a repair that is still up, or take a next hop proved safe, or
+are withdrawn, until the next SPF run. `show.ti_lfa` gives `hold_delay_ms` and `hold`
+(`until`, `remaining_ms`, `routes` per algorithm, `failure`, `state`, and `reason` once
+it ended), `show.timers` the `ti_lfa_hold` timer, and the `ti_lfa` event a `repair` with
+`held` when it starts and `ended` with a `reason` (`delay`, `change`, `failure` or
+`config`) when it ends. `show ospf backup coverage` names it. RFC 8333 section 5.4 holds
+the whole update, the RIB and the FIB; ospfd holds only the routes RFC 5286 section 4.1
+says loop, and not the routing table.
 
 `routescope/labs/ospf-tilfa` is the lab for TI-LFA: six ospfd routers and FRR in a ring,
 a broadcast network, and the simulator. `test/lab/ti_lfa_test.sh` is its gate: the
@@ -715,7 +736,7 @@ time, a level, a kind, a message and, for most kinds, structured `data`:
 | `topology` | After each SPF run, once per area and once for the AS; after a change to our own summaries and externals, which run no SPF | `area` or `scope` (`as`), `run` |
 | `lsa` | One of our LSAs is flushed, or an LSA reaches MaxAge | `change`, `lsa_type`, `ls_id`, `advr`, `seq` |
 | `sr_finding` | An SR finding first appears (`core/validation.rb`) | `finding`, `rfc`, `action` (`ignored` or `no_label`), `area`, `router_id`, `lsa` |
-| `ti_lfa` | What a TI-LFA interface protects changes, or TI-LFA turns on or off; or a repair starts or ends, one event per algorithm | `enabled`, `protecting` (per interface and algorithm: `area`, `interface`, `neighbor` or `network`, `mode`, `protected`, `ecmp`, `fallback`, `unprotected`, `held`, `algorithm`); or `repair` (`interface`, `neighbor`, `reason`, `routes`, or `ended` and `routes`; and `algorithm`) |
+| `ti_lfa` | What a TI-LFA interface protects changes, or TI-LFA turns on or off; or a repair starts or ends, one event per algorithm | `enabled`, `protecting` (per interface and algorithm: `area`, `interface`, `neighbor` or `network`, `mode`, `protected`, `ecmp`, `fallback`, `unprotected`, `held`, `algorithm`); or `repair` (`interface`, `neighbor`, `reason`, `routes`, or `ended` and `routes`; or a hold, `held`, `routes`, `until`, or `ended`, `reason`, `routes`; and `algorithm`) |
 | `flex_algo` | A flexible algorithm's winner, participation or reason changes | `area`, `algorithm`, `participating`, `winner`, `reason` |
 | `router` | The router starts or stops | `state`, `router_id` |
 | `virtual_link` | A virtual link comes up or goes down | `to`, `neighbor_id`, `cost` |

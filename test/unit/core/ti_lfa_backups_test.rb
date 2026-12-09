@@ -143,7 +143,8 @@ class TestCoreTiLfaBackups < Test::Unit::TestCase
     @segs[0].drop_if { true }
     @a.interfaces['eth0'].neighbors.each_value.first.kill(Bfd::EVENT)
     assert @a.interfaces['eth0'].up?
-    assert_equal({ ['eth0', A['10.0.12.2']] => { router_id: A['2.2.2.2'], reason: 'BFD down', told: false } },
+    assert_equal({ ['eth0', A['10.0.12.2']] => { router_id: A['2.2.2.2'], reason: 'BFD down', told: false,
+                                                 link: { address: A['10.0.12.1'], mask: A['255.255.255.252'], dr: nil } } },
                  @a.failed_adjacencies)
     @a.compute_labels
     b = @a.ti_lfa_backups

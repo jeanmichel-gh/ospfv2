@@ -281,6 +281,18 @@ module OSPFv2
                 leaf 'maximum-labels', Schema.hint(T.range(2, 30), '<2..30>'),
                      help: 'Most labels a backup pushes (default 30, the most the kernel takes)'
               end
+              # Junos's [edit protocols ospf spf-options microloop-avoidance
+              # post-convergence-path] delay: its local case only, a local
+              # link down at a TI-LFA interface (docs/design/ti-lfa-hold.md,
+              # "Configuration", questions 2 and 3). Off when absent.
+              container 'spf-options', help: 'SPF options' do
+                container 'microloop-avoidance', help: 'Avoid micro-loops after a failure' do
+                  container 'post-convergence-path', help: 'Keep the post-convergence path, the TI-LFA repair, after SPF' do
+                    leaf 'delay', Schema.hint(T.range(100, 60_000), '<100..60000>'),
+                         help: 'Milliseconds a repair is held after SPF; local link down only'
+                  end
+                end
+              end
               list 'area', key: AREA, help: 'OSPF area' do
                 container 'virtual-link', help: 'Virtual links to area border routers (backbone only)' do
                   list 'neighbor-id', key: IPV4, help: 'Router id of the other end' do
