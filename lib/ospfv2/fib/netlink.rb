@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'socket'
+require 'io/wait'
 require_relative '../fib'
 
 module OSPFv2
@@ -59,13 +60,24 @@ module OSPFv2
 
       RECV = 1 << 16
       LINKS_TTL = 30 # seconds the interface index map is trusted
+      # A reply not here this many seconds after its request is not
+      # coming: netlink(7), "Netlink is not a reliable protocol".
+      TIMEOUT = 1.0
+      # A batch goes out in datagrams of at most this many octets, each
+      # one's acks read before the next is sent, so they never overrun the
+      # receive buffer (docs/design/ti-lfa-hold.md, "A batch").
+      DATAGRAM = 60_000
+      ADDR = [AF_NETLINK, 0, 0, 0].pack('SSLL').freeze
 
       attr_reader :protocol, :table
 
       # protocol: our rtm_protocol id, 1..255 but not one the kernel uses
       # table:    routing table id, 254 is main
       # links:    ->() { { "eth1" => ifindex } }, getifaddrs by default
-      def initialize(protocol: 89, table: 254, links: nil)
+      # timeout:  seconds to wait for a request's replies
+      # datagram: the most octets a batch sends at once
+      # socket:   a netlink socket to use, a fake in tests
+      def initialize(protocol: 89, table: 254, links: nil, timeout: TIMEOUT, datagram: DATAGRAM, socket: nil)
         raise ArgumentError, "protocol #{protocol} is the kernel's own (5..255 allowed)" unless protocol.between?(5, 255)
         raise ArgumentError, "table #{table} out of range" unless table.between?(1, 0xffff_ffff)
         @protocol = protocol
@@ -73,12 +85,18 @@ module OSPFv2
         @links_source = links || method(:host_links)
         @links_map = nil
         @links_at = nil
+        @timeout = timeout
+        @datagram = datagram
         @seq = 0
         @lock = Mutex.new
+        if socket
+          @sock = socket
+          return
+        end
         @sock = Socket.new(AF_NETLINK, Socket::SOCK_RAW, NETLINK_ROUTE)
         begin
           @sock.setsockopt(Socket::SOL_SOCKET, Socket::SO_RCVBUF, 1 << 21)
-          @sock.bind([AF_NETLINK, 0, 0, 0].pack('SSLL'))
+          @sock.bind(ADDR)
         rescue StandardError
           @sock.close
           raise
@@ -128,6 +146,44 @@ module OSPFv2
         request(RTM_DELROUTE, 0, encode_label(l, hops: false))
       rescue Error => e
         raise unless e.message.start_with?('No such process', 'No such file or directory')
+      end
+
+      # Label route changes as one batch (docs/design/ti-lfa-hold.md, "A
+      # batch, and what it leaves uncertain"). +ops+ are [op, Label], op
+      # :add, :replace or :delete, each doing what add_label, replace_label
+      # or delete_label does. Every message asks for its own ack. They go
+      # in datagrams of at most +datagram+ octets, and each datagram's acks
+      # are read before the next is sent. A replace of a route that has
+      # gone is sent again as an add, in a second batch, as replace_label
+      # does.
+      #
+      # Returns one result per op, in order: nil, or the Fib::Error that op
+      # alone would have raised. Raises Fib::Uncertain when some outcome is
+      # not known: a send failed (earlier datagrams may have gone in), the
+      # receive buffer overflowed (ENOBUFS), or a reply did not come within
+      # +timeout+. The caller then reads the label table back.
+      def label_batch(ops)
+        results = Array.new(ops.size)
+        frames = {}
+        ops.each_with_index do |(op, l), i|
+          frames[i] = label_frame(op, l)
+        rescue Error => e
+          results[i] = e # no interface: not sent, as the one-by-one path
+        end
+        again = {}
+        transmit(frames).each do |i, err|
+          op, l = ops[i]
+          next if err.zero?
+          if op == :replace && err == -Errno::ENOENT::Errno
+            again[i] = label_frame(:add, l)
+          elsif op == :delete && [-Errno::ESRCH::Errno, -Errno::ENOENT::Errno].include?(err)
+            nil # gone already
+          else
+            results[i] = label_error(op, l, err)
+          end
+        end
+        transmit(again).each { |i, err| results[i] = label_error(:add, ops[i][1], err) unless err.zero? }
+        results
       end
 
       # Our label routes, as Fib::Labels.
@@ -195,23 +251,35 @@ module OSPFv2
       # and no RTA_TABLE, RTA_DST the label; per next hop RTA_NEWDST (a
       # swap), RTA_VIA (an address) and the interface. iproute2 6.19's
       # layout for `ip -M route add L as M via inet A dev D proto 89`,
-      # captured with strace (test/unit/fib/netlink_test.rb).
+      # captured with strace (test/unit/fib/netlink_test.rb). Each
+      # attribute is one pack, padding included: a batch encodes thousands
+      # (docs/design/ti-lfa-hold.md, "9c, measured").
       def encode_label(l, hops:)
-        body = rtmsg(20, 254, @protocol, type: RTN_UNICAST, scope: RT_SCOPE_UNIVERSE, family: AF_MPLS)
-        body << attr(RTA_DST, stack(l.label))
+        @label_rtmsg ||= rtmsg(20, 254, @protocol, type: RTN_UNICAST, scope: RT_SCOPE_UNIVERSE, family: AF_MPLS).freeze
+        body = @label_rtmsg + [8, RTA_DST, (l.label << 12) | 0x100].pack('SSN')
         return body unless hops
-        hop = ->(gw, out) { (out ? attr(RTA_NEWDST, stacks(out)) : ''.b) + (gw ? attr(RTA_VIA, [Socket::AF_INET].pack('S') + [gw].pack('N')) : ''.b) }
         if l.next_hops.size == 1
           ifname, gw, out = l.next_hops.first
-          body << hop.(gw, out) << attr(RTA_OIF, [ifindex(ifname)].pack('l'))
+          body << label_hop(gw, out) << [8, RTA_OIF, ifindex(ifname)].pack('SSl')
         else
           nh = l.next_hops.map do |ifname, gw, out|
-            sub = hop.(gw, out)
+            sub = label_hop(gw, out)
             [8 + sub.bytesize, 0, 0, ifindex(ifname)].pack('SCCl') + sub
           end.join
           body << attr(RTA_MULTIPATH, nh)
         end
         body
+      end
+
+      # One next hop's swap and address: RTA_NEWDST, then RTA_VIA (an
+      # AF_INET address, 10 octets padded to 12).
+      def label_hop(gw, out)
+        hop = case out
+              when nil then ''.b
+              when Integer then [8, RTA_NEWDST, (out << 12) | 0x100].pack('SSN')
+              else attr(RTA_NEWDST, stacks(out))
+              end
+        gw ? hop << [10, RTA_VIA, Socket::AF_INET, gw, 0].pack('SSSNS') : hop
       end
 
       def attr(type, data)
@@ -255,31 +323,32 @@ module OSPFv2
         nil
       end
 
-      def send_msg(type, flags, body)
+      # One message, its header in front: [seq, octets].
+      def frame(type, flags, body)
         @seq = (@seq + 1) & 0xffff_ffff
-        msg = [16 + body.bytesize, type, flags | NLM_F_REQUEST, @seq, 0].pack('LSSLL') + body
-        @sock.send(msg, 0, [AF_NETLINK, 0, 0, 0].pack('SSLL'))
-        @seq
+        [@seq, [16 + body.bytesize, type, flags | NLM_F_REQUEST, @seq, 0].pack('LSSLL') + body]
+      end
+
+      def send_msg(type, flags, body)
+        seq, msg = frame(type, flags, body)
+        @sock.send(msg, 0, ADDR)
+        seq
       rescue SystemCallError => e
         raise Error, e.message
       end
 
-      # Reads replies to +seq+ until the ack, an error or the end of a dump.
+      # Reads replies to +seq+ until the ack, an error or the end of a
+      # dump, for +timeout+ seconds at most.
       def collect(seq)
         out = []
+        deadline = now + @timeout
         loop do
-          data = @sock.recv(RECV)
-          off = 0
-          while off + 16 <= data.bytesize
-            len, type, flags, mseq, = data.byteslice(off, 16).unpack('LSSLL')
-            break if len < 16
-            body = data.byteslice(off + 16, len - 16)
-            off += len + pad(len)
+          each_reply(receive(deadline)) do |type, flags, mseq, body|
             next unless mseq == seq
             case type
             when NLMSG_ERROR
               err = body.unpack1('l')
-              raise Error, SystemCallError.new(nil, -err).message.sub(/ - .*\z/, '') unless err.zero?
+              raise Error, errno_message(err) unless err.zero?
               return out
             when NLMSG_DONE
               return out
@@ -289,8 +358,100 @@ module OSPFv2
             end
           end
         end
+      end
+
+      # One datagram from the kernel, waited for until +deadline+. A reply
+      # that does not come, and replies the receive buffer dropped
+      # (ENOBUFS, netlink(7)), leave the outcome unknown: Fib::Uncertain.
+      # The kernel answers a request while sending it, so a reply is
+      # usually there already: read first, wait only when it is not.
+      def receive(deadline)
+        loop do
+          data = @sock.recv_nonblock(RECV, exception: false)
+          return data unless data == :wait_readable
+          left = deadline - now
+          raise Uncertain, "no reply from the kernel within #{@timeout} s" if left <= 0 || !@sock.wait_readable(left)
+        end
+      rescue Errno::ENOBUFS
+        raise Uncertain, 'replies lost: the receive buffer overflowed (ENOBUFS)'
       rescue SystemCallError => e
         raise Error, e.message
+      end
+
+      def each_reply(data)
+        off = 0
+        while off + 16 <= data.bytesize
+          len, type, flags, mseq, = data.byteslice(off, 16).unpack('LSSLL')
+          break if len < 16
+          yield type, flags, mseq, data.byteslice(off + 16, len - 16)
+          off += len + pad(len)
+        end
+      end
+
+      def errno_message(err) = SystemCallError.new(nil, -err).message.sub(/ - .*\z/, '')
+
+      def now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+
+      # ---- batches ----
+
+      # A label route message for +op+, as the one-by-one path sends it,
+      # an ack asked: [type, flags, body].
+      def label_frame(op, l)
+        case op
+        when :add then [RTM_NEWROUTE, NLM_F_CREATE | NLM_F_EXCL | NLM_F_ACK, encode_label(l, hops: true)]
+        when :replace then [RTM_NEWROUTE, NLM_F_REPLACE | NLM_F_ACK, encode_label(l, hops: true)]
+        when :delete then [RTM_DELROUTE, NLM_F_ACK, encode_label(l, hops: false)]
+        else raise ArgumentError, "unknown label op #{op.inspect}"
+        end
+      end
+
+      # The error an op alone would have raised for +err+.
+      def label_error(op, l, err)
+        return Error.new("label #{l.label} is in the kernel already") if op == :add && err == -Errno::EEXIST::Errno
+        Error.new(errno_message(err))
+      end
+
+      # Sends +frames+ ({index => [type, flags, body]}) in datagrams of at
+      # most @datagram octets, reading each one's acks before sending the
+      # next. Returns {index => error}, 0 for an ack.
+      def transmit(frames)
+        out = {}
+        return out if frames.empty?
+        @lock.synchronize do
+          pending = {}
+          data = ''.b
+          flush = lambda do
+            next if pending.empty?
+            begin
+              @sock.send(data, 0, ADDR)
+            rescue SystemCallError => e
+              raise Uncertain, "a batch's send failed: #{e.message}"
+            end
+            deadline = now + @timeout
+            until pending.empty?
+              reply = receive(deadline)
+              off = 0
+              # An ack or an error is a header and an errno: read in
+              # place, thousands of them.
+              while off + 20 <= reply.bytesize
+                len, type, _, mseq, _, err = reply.unpack('LSSLLl', offset: off)
+                break if len < 16
+                out[pending.delete(mseq)] = err if type == NLMSG_ERROR && pending.key?(mseq)
+                off += (len + 3) & ~3
+              end
+            end
+            data = ''.b
+          end
+          frames.each do |i, (type, flags, body)|
+            len = 16 + body.bytesize
+            flush.call if data.bytesize + len > @datagram
+            @seq = (@seq + 1) & 0xffff_ffff
+            pending[@seq] = i
+            data << [len, type, flags | NLM_F_REQUEST, @seq, 0].pack('LSSLL') << body
+          end
+          flush.call
+        end
+        out
       end
 
       # ---- decoding a route ----

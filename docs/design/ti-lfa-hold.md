@@ -6,7 +6,8 @@ last section). The owner
 said "both" on 2026-12-08: holding the alternate, and a label route's
 backup in the kernel. Step 9 of
 `docs/design/ti-lfa.md`. 9a is built, 2026-12-09: "9a, measured",
-below. 9b is built, 2026-12-09: "9b, as built", below.
+below. 9b is built, 2026-12-09: "9b, as built", below. 9c is built,
+2026-12-09: "9c, measured", below.
 
 ## What step 9 is
 
@@ -681,6 +682,82 @@ Found, not fixed: `EventLoop#run_until` on the fake clock spins for
 ever when its timeout is not a multiple of its step and the float
 sum falls short of it (`advance` of a few ulps leaves the clock where
 it was). The tests here use whole steps.
+
+## 9c, measured
+
+Built: `Fib::Netlink#label_batch`, and the FIB manager sending each
+sync's label changes as one batch and its label deletes as another,
+with the recovery of "A batch, and what it leaves uncertain". Every
+netlink read now has a deadline, one second: `collect` (requests and
+dumps) and the batch's acks. A reply late past it is told apart from a
+later request's by its sequence number. The IP routes still go one by
+one. Nothing here is specific to detection or to a hold's end: both
+change routes, and every route change runs the manager's sync, which
+batches what it sends. 9b's hold ends the same way.
+
+Tests:
+
+- `test/unit/fib/netlink_batch_test.rb`, over a fake netlink socket
+  with a kernel's label table behind it (`test/support/fake_netlink.rb`):
+  1000 changes of every kind, batched and one by one, give the same
+  results, the same messages and the same table; each datagram is sent
+  with every earlier reply read; a refused label among others; a
+  missing ack, ENOBUFS and a failed second send make the batch
+  uncertain; a request whose ack never comes and a dump whose
+  NLMSG_DONE never comes time out; a late reply is not taken for the
+  next request's.
+- `test/unit/fib/label_batch_manager_test.rb`, the manager on the fake
+  clock: changes and deletes as two batches; a refused label retried
+  alone; an uncertain batch read back and synced; an uncertain delete
+  batch; a read-back that does not finish (every wanted label route
+  replaced, none deleted, read back again on the retry timer); a
+  reconcile ends the uncertainty; a backend with no batch, one by one.
+- `test/integration/netlink_test.rb`, in a real kernel: the same 1000
+  changes, one by one and then batched from the same table, give the
+  same outcomes and the same `ip -M route show`.
+
+Each rule was broken once and its tests failed: no deadline on a read
+(four tests), no read-back after an uncertain batch (three), deletes
+while uncertain (one), a replace of a gone route not sent again as an
+add (two), datagrams sent before the earlier replies were read (two).
+
+**Timing.** On ospflab, 2026-12-09, at 64e93b4 plus this branch:
+Linux 7.0.0-43, six CPUs, Ruby 3.3.8, under `vm-lock shared`, the VM
+shared with other sessions (load average 1.6). A namespace with two
+veths, `net.mpls.platform_labels` 100000. N label routes on one
+interface replaced by routes on the other, through `Fib::Netlink`,
+timed from the first encoding to the last ack, then read back and
+checked. Five runs each, in ms
+(`test/support/label_batch_bench.rb`):
+
+| Label routes | master, one by one | 9c, one by one | 9c, batched |
+| --- | --- | --- | --- |
+| 1000 | 7.2, 8.7, 7.5, 8.0, 7.4 | 5.6, 5.4, 4.7, 5.1, 5.0 | 5.2, 4.6, 5.5, 4.6, 3.8 |
+| 5000 | 34.6, 35.8, 36.5, 35.1, 35.8 | 24.7, 26.9, 25.4, 27.4, 26.1 | 23.4, 22.3, 21.2, 23.1, 22.0 |
+
+What the numbers say:
+
+- **The batch takes about 40 % off master's swap**, not the probe's
+  two thirds. The probe sent bytes encoded beforehand; ospfd encodes
+  each label route in Ruby, and reads one datagram per ack (an ack per
+  message, as the design requires). Measured inside a batch of 1000:
+  encoding 1.2 to 2.0 ms, sending and reading the acks 2.2 to 3.8 ms.
+  The bare send and receive syscalls alone, with no Ruby around them,
+  took 1.5 to 2.4 ms.
+- **Most of the gain reaches the one-by-one path too.** The first
+  batch measured was no faster than master: 8.1 to 10.6 ms per 1000,
+  and one by one slowed to 10 to 17 ms, because the deadline added a
+  `poll` before every read. Two changes made both paths faster: a read
+  that tries the socket first and waits only when nothing is there
+  (the kernel answers while the request is being sent, so the ack is
+  usually there), and an encoder of one `pack` per attribute (3 µs a
+  label route before, 1 µs after; the iproute2 octets in
+  `test/unit/fib/netlink_test.rb` unchanged). What the batch adds on
+  top is one send per datagram rather than one per label route: by
+  the medians, 0.4 ms at 1000 (8 %) and 3.8 ms at 5000 (15 %).
+- **A thousand label routes now move in about 5 ms**, the time the
+  labelled traffic of a failure waits on ospfd once its decision is
+  made.
 
 ## Open questions for the owner
 
