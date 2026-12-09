@@ -621,7 +621,8 @@ and faster daemon-driven MPLS failover (designed in
 9c, and its questions as recommended; 9a, the micro-loop proven
 probe by probe on RFC 5286 Figure 5, ospfd or FRR as N2, built;
 9b, the hold, built: `spf-options microloop-avoidance
-post-convergence-path delay`). Open: a label route's backup that the kernel holds and takes
+post-convergence-path delay`; 9c, label routes in netlink batches and
+every netlink read bounded, built). Open: a label route's backup that the kernel holds and takes
 alone, as for IP; Linux 7.0 has nowhere to put one (measured there). It ports isisd's graph and
 computation, reads OSPF's areas, network vertices and extended link
 Adj-SIDs, and installs IP backups in the kernel as isisd does. It holds flex-algo's step 10,

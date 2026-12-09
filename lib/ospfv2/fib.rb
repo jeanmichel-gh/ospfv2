@@ -22,9 +22,18 @@ module OSPFv2
   #   add_label(label), replace_label(label), delete_label(label)
   #   dump_labels      our label routes as the kernel holds them now
   #
-  # and raises Fib::Error when the kernel says no.
+  # and, optionally, label_batch([[op, label], ...]), the same changes in
+  # one batch, a result per op (docs/design/ti-lfa-hold.md, step 9c).
+  #
+  # It raises Fib::Error when the kernel says no, and Fib::Uncertain when
+  # it cannot tell what the kernel did: a reply lost or not in time.
   module Fib
     class Error < StandardError; end
+
+    # The kernel may or may not have applied a request: its reply did not
+    # come in time, the receive buffer dropped it, or a batch's send
+    # failed part way. Only reading the kernel back tells.
+    class Uncertain < Error; end
 
     # RFC 3032 section 2.1: a label never sent; the stack is popped instead.
     IMPLICIT_NULL = 3

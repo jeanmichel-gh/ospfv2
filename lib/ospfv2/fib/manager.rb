@@ -38,6 +38,15 @@ module OSPFv2
     # carrier makes the kernel pass over the route through it and take the
     # backup, with no daemon. A backup that pushes labels needs +labels_on+.
     # Off by default: the daemon turns it on once the host's sysctls are set.
+    #
+    # Label routes in batches (docs/design/ti-lfa-hold.md, step 9c): with a
+    # backend that has label_batch, the label changes of one sync go as one
+    # batch, and the deletes as another, each label installed or failed on
+    # its own reply. A batch whose outcome is not all known (Fib::Uncertain)
+    # makes the manager read the label table back and sync against it. If
+    # that read-back does not finish either, every wanted label route is
+    # sent again as a replace, no label route is deleted, and the read-back
+    # is tried again every +retry+ seconds until one finishes.
     class Manager
       DEFAULTS = { metric: 20, hold: 60, retry: 5, reconcile: 60 }.freeze
       EXCHANGING = %i[exstart exchange loading].freeze
@@ -71,6 +80,7 @@ module OSPFv2
         @want = {}
         @instance = nil
         @holding = false
+        @labels_uncertain = false # a batch's outcome unknown, no read-back since
         @repairs = 0
         @last_reconcile = nil
       end
@@ -125,6 +135,10 @@ module OSPFv2
 
       def holding? = @holding
 
+      # Whether a label batch's outcome is still unknown: no read-back of
+      # the label table has finished since.
+      def labels_uncertain? = @labels_uncertain
+
       # Whether label routes and pushes go in: false when the host cannot
       # take them (Daemon: net.mpls.platform_labels, the mpls_router module).
       attr_reader :labels_on
@@ -167,11 +181,8 @@ module OSPFv2
       def sync(force: false)
         @want = wanted unless force
         @want_labels = wanted_labels unless force
-        @want_labels.each_value do |l|
-          have = @installed_labels[l.label]
-          next if have == l
-          apply_label(l) { have ? @backend.replace_label(l) : @backend.add_label(l) }
-        end
+        read_labels_back if @labels_uncertain
+        change_labels
         @want.each_value do |r|
           have = @installed[r.kernel_key]
           next if have == r
@@ -183,14 +194,11 @@ module OSPFv2
           next if @want.key?(r.kernel_key) || (@holding && !force)
           apply(r, delete: true) { @backend.delete(r) }
         end
-        @installed_labels.values.each do |l|
-          next if @want_labels.key?(l.label) || (@holding && !force)
-          apply_label(l, delete: true) { @backend.delete_label(l) }
-        end
+        delete_labels(force)
         @failed.select! do |k, _|
           k.is_a?(Array) && k[0] == :label ? @want_labels.key?(k[1]) || @installed_labels.key?(k[1]) : @want.key?(k) || @installed.key?(k)
         end
-        if @failed.empty? || @detached
+        if (@failed.empty? && !@labels_uncertain) || @detached
           @retry_timer&.cancel
         elsif @retry_timer && !@retry_timer.active?
           @retry_timer.restart
@@ -219,6 +227,7 @@ module OSPFv2
             log(:warn, "FIB repair: label #{k} #{labels[k] ? 'changed in, or not ours to keep in,' : 'missing from'} the kernel")
           end
           @installed_labels = labels
+          @labels_uncertain = false
         end
         sync
       end
@@ -303,14 +312,83 @@ module OSPFv2
         end.merge((ti&.label_repairs || {}).to_h { |label, hop| [label, Label.new(label, [hop])] }) { |_, mine, _| mine }
       end
 
+      # Label routes added and changed. A batch left uncertain is read
+      # back, and what is still wanted sent again, once.
+      def change_labels(again: true)
+        ops = @want_labels.values.filter_map do |l|
+          have = @installed_labels[l.label]
+          [have ? :replace : :add, l] unless have == l
+        end
+        return if apply_labels(ops) || !again
+        read_labels_back
+        change_labels(again: false) unless @labels_uncertain
+      end
+
+      # Label routes no longer wanted, deleted last. None while the kernel's
+      # label table is uncertain: a label route we are not sure we put
+      # there is not ours to delete.
+      def delete_labels(force, again: true)
+        return if @labels_uncertain || (@holding && !force)
+        ops = @installed_labels.values.reject { @want_labels.key?(_1.label) }.map { [:delete, _1] }
+        return if apply_labels(ops) || !again
+        read_labels_back
+        delete_labels(force, again: false)
+      end
+
+      # +ops+ ([op, Label]) in one batch when the backend takes batches,
+      # else one by one. False when a batch's outcome is not all known.
+      def apply_labels(ops)
+        return true if ops.empty?
+        unless @backend.respond_to?(:label_batch)
+          ops.each { |op, l| apply_label(l, delete: op == :delete) { @backend.public_send(:"#{op}_label", l) } }
+          return true
+        end
+        @backend.label_batch(ops).each_with_index { |err, i| label_done(*ops[i], err) }
+        true
+      rescue Uncertain => e
+        log(:warn, "FIB: a batch of #{ops.size} label route changes is uncertain (#{e.message}), reading the label table back")
+        @labels_uncertain = true
+        false
+      end
+
+      # After an uncertain batch: what the kernel holds replaces what we
+      # believed. A read-back that does not finish leaves us uncertain:
+      # every wanted label route is sent again as a replace (one already
+      # right is not changed), and the retry timer reads back again.
+      def read_labels_back
+        if (labels = read_labels)
+          @installed_labels = labels
+          if @labels_uncertain
+            @labels_uncertain = false
+            log(:info, "FIB: label table read back, #{labels.size} label routes in the kernel")
+          end
+          return
+        end
+        @labels_uncertain = true
+        log(:warn, "FIB: label table not read back; replacing all #{@want_labels.size} wanted label routes, " \
+                   'deleting none until a read-back finishes')
+        apply_labels(@want_labels.values.map { [:replace, _1] })
+      end
+
       def apply_label(l, delete: false)
         yield
-        delete ? @installed_labels.delete(l.label) : @installed_labels[l.label] = l
-        log(@failed.delete([:label, l.label]) ? :info : :debug, "FIB #{delete ? 'deleted' : 'installed'} #{l}")
+        label_done(delete ? :delete : :replace, l, nil)
       rescue Error => e
+        label_done(delete ? :delete : :replace, l, e)
+      end
+
+      # One label route's outcome: installed or deleted on its own ack, or
+      # failed and retried.
+      def label_done(op, l, err)
+        delete = op == :delete
+        unless err
+          delete ? @installed_labels.delete(l.label) : @installed_labels[l.label] = l
+          log(@failed.delete([:label, l.label]) ? :info : :debug, "FIB #{delete ? 'deleted' : 'installed'} #{l}")
+          return
+        end
         k = [:label, l.label]
-        log(:warn, "FIB could not #{delete ? 'delete' : 'install'} #{l}: #{e.message}, will retry") unless @failed[k] == e.message
-        @failed[k] = e.message
+        log(:warn, "FIB could not #{delete ? 'delete' : 'install'} #{l}: #{err.message}, will retry") unless @failed[k] == err.message
+        @failed[k] = err.message
       end
 
       def read_labels

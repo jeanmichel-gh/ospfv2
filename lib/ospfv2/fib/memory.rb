@@ -10,8 +10,17 @@ module OSPFv2
     #   m = Fib::Memory.new
     #   m.fail[[prefix, len]] = 'Network is unreachable'
     #   m.foreign << [prefix, len, metric]
+    #
+    # Label routes take batches, as Fib::Netlink's (label_batch), each op
+    # recorded as its own call. Faults for them:
+    #
+    #   m.fail_labels[16004] = 'No such device'  # that label route refused
+    #   m.uncertain = 1   # the next batch applies its first half, then
+    #                     # raises Fib::Uncertain
+    #   m.unreadable = 1  # the next dump_labels raises Fib::Uncertain
     class Memory
-      attr_reader :table, :calls, :fail, :foreign, :labels
+      attr_reader :table, :calls, :fail, :foreign, :labels, :fail_labels, :batches, :dumps
+      attr_accessor :uncertain, :unreadable
 
       def initialize
         @table = {}
@@ -19,6 +28,11 @@ module OSPFv2
         @calls = []
         @fail = {}
         @foreign = []
+        @fail_labels = {}
+        @batches = [] # each batch's size
+        @dumps = 0    # dump_labels calls
+        @uncertain = 0
+        @unreadable = 0
       end
 
       def add(route)
@@ -48,11 +62,13 @@ module OSPFv2
       def add_label(l)
         @calls << [:add_label, l.to_s]
         raise Error, "label #{l.label} is in the kernel" if @labels.key?(l.label)
+        raise Error, @fail_labels[l.label] if @fail_labels.key?(l.label)
         @labels[l.label] = l
       end
 
       def replace_label(l)
         @calls << [:replace_label, l.to_s]
+        raise Error, @fail_labels[l.label] if @fail_labels.key?(l.label)
         @labels[l.label] = l
       end
 
@@ -61,7 +77,28 @@ module OSPFv2
         @labels.delete(l.label)
       end
 
-      def dump_labels = @labels.values
+      def dump_labels
+        @dumps += 1
+        if @unreadable.positive?
+          @unreadable -= 1
+          raise Uncertain, 'no reply from the kernel within 1.0 s'
+        end
+        @labels.values
+      end
+
+      def label_batch(ops)
+        @batches << ops.size
+        stop = @uncertain.positive? ? ops.size / 2 : ops.size
+        results = ops.first(stop).map do |op, l|
+          public_send(:"#{op}_label", l)
+          nil
+        rescue Error => e
+          e
+        end
+        return results if stop == ops.size
+        @uncertain -= 1
+        raise Uncertain, 'no reply from the kernel within 1.0 s'
+      end
 
       def close; end
 

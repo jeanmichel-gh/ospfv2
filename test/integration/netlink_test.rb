@@ -73,6 +73,50 @@ class TestFibNetlink < Test::Unit::TestCase
     refute(r[2]['labels'].any? { _1.start_with?('label 16004') })
   end
 
+  # Step 9c (docs/design/ti-lfa-hold.md): a batch leaves the kernel as
+  # the same changes one by one do. Against 600 label routes: replaces of
+  # routes there and gone, adds new and there already, deletes there and
+  # gone, stacks, multipath, pops, a lookup through lo, a label the kernel
+  # refuses (above platform_labels) and an interface that does not exist.
+  def batch_ops
+    h1 = ->(l, out) { [['eth1', '10.9.0.2', out]] }
+    ops = []
+    (16_000...16_300).each { ops << ['replace', _1, [['eth2', '10.9.1.2', [18_000, _1 + 2000]]]] }
+    (16_600...16_700).each { ops << ['replace', _1, h1.(_1, _1 + 1000)] }
+    (16_700...16_900).each { ops << ['add', _1, [['eth1', '10.9.0.2', _1], ['eth2', '10.9.1.2', _1 + 1]]] }
+    (16_300...16_350).each { ops << ['add', _1, h1.(_1, 3)] }
+    (16_350...16_550).each { ops << ['delete', _1, []] }
+    (17_000...17_100).each { ops << ['delete', _1, []] }
+    (16_900...16_947).each { ops << ['add', _1, [['lo', nil, nil]]] }
+    ops << ['add', 16_947, h1.(16_947, nil)]
+    ops << ['replace', 200_000, h1.(0, 17_000)]
+    ops << ['replace', 16_949, [['nosuch', '10.9.0.2', 17_949]]]
+    ops
+  end
+
+  def label_table = `ip -n #{@ns} -M route show proto 89`.lines.map(&:strip).sort
+
+  def test_a_label_batch_does_what_one_by_one_does
+    mpls!
+    load = (16_000...16_600).map { ['add_label', _1, [['eth1', '10.9.0.2', _1 + 1000]]] }
+    flush = (15_000...18_000).map { ['delete_label', _1, []] }
+    ops = batch_ops
+    assert_equal 1000, ops.size
+    probe(load)
+    one = probe(ops.map { |o, l, h| ["#{o}_label", l, h] }).map { _1['error'] }
+    kernel_one = label_table
+    probe(flush)
+    assert_empty label_table
+    probe(load)
+    batch = probe([['label_batch', ops]]).first['results']
+    assert_equal one, batch, 'each op, the same outcome'
+    assert_equal 'Invalid argument', batch[-2]
+    assert_equal 'no interface nosuch', batch[-1]
+    assert_equal 52, batch.compact.size
+    assert_equal kernel_one, label_table, 'the same label table'
+    assert_equal 600 - 200 + 100 + 200 + 48, probe([['dump_labels']]).first['labels'].size
+  end
+
   def test_replace_dump_and_delete
     r = probe([['replace', '10.1.0.0/16', [%w[eth1 10.9.0.2]], 20],
                ['replace', '0.0.0.0/0', [%w[eth2 10.9.1.2]], 20],
