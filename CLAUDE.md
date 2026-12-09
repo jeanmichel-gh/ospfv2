@@ -126,7 +126,10 @@ test/support/        the FRR namespace harness, ti_lfa_lab.rb (TI-LFA's
                      catalog in namespaces, ospfd or FRR),
                      ti_lfa_area_lab.rb (its inter-area entries, an
                      area per link), ti_lfa_flex_lab.rb (its
-                     entries per algorithm), frames.rb (raw
+                     entries per algorithm), micro_loop_lab.rb
+                     (RFC 5286 Figure 5's micro-loop, probe by
+                     probe), probes.rb (the probes it sends),
+                     frames.rb (raw
                      Ethernet frames sent and captured), netlink probe, and
                      routescope_vocabulary.rb: what routescope reads from ospfd
 test/lab/            the lab tests, in shell: compose, clab, srl, bgp, bfd, sr,
@@ -334,6 +337,7 @@ sudo -E env "PATH=$PATH" OSPFV2_FRR=1 bundle exec ruby -Ilib -Itest test/integra
 sudo -E env "PATH=$PATH" OSPFV2_FRR=1 bundle exec ruby -Ilib -Itest test/integration/frr_ti_lfa_areas_test.rb   # its inter-area entries, in two areas; root, minutes
 sudo -E env "PATH=$PATH" OSPFV2_FRR=1 bundle exec ruby -Ilib -Itest test/integration/kernel_ti_lfa_test.rb   # the packets at the PLR during a repair; root, mpls_iptunnel
 sudo -E env "PATH=$PATH" OSPFV2_FRR=1 bundle exec ruby -Ilib -Itest test/integration/ti_lfa_flex_algo_test.rb   # TI-LFA per algorithm, and its packets while SPF waits; root, mpls_iptunnel
+sudo -E env "PATH=$PATH" OSPFV2_FRR=1 bundle exec ruby -Ilib -Itest test/integration/micro_loop_test.rb   # the micro-loop after a repair, ospfd or FRR as N2; root, mpls_iptunnel
 test/lab/lab_test.sh                         # the compose lab end to end; Docker, minutes
 test/lab/bfd_test.sh                         # the BFD interop lab with FRR, and its gate; containerlab
 test/lab/ti_lfa_test.sh                      # the TI-LFA lab, ospf-tilfa, and its gate; containerlab, MPLS
@@ -611,7 +615,8 @@ algorithm (designed in `docs/design/ti-lfa-flex-algo.md`, approved,
 and the packets at the PLR, built (#127)), holding the alternate
 and faster daemon-driven MPLS failover (designed in
 `docs/design/ti-lfa-hold.md`: approved 2026-12-08, 9a, 9b and
-9c, and its questions as recommended). Open: a label route's backup that the kernel holds and takes
+9c, and its questions as recommended; 9a, the micro-loop proven
+probe by probe on RFC 5286 Figure 5, ospfd or FRR as N2, built). Open: a label route's backup that the kernel holds and takes
 alone, as for IP; Linux 7.0 has nowhere to put one (measured there). It ports isisd's graph and
 computation, reads OSPF's areas, network vertices and extended link
 Adj-SIDs, and installs IP backups in the kernel as isisd does. It holds flex-algo's step 10,

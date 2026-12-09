@@ -117,7 +117,18 @@ module OSPFv2
       [:ti_lfa_costed_out, 'the only other path has a link at 0xFFFF, both ways: costed out, so no repair',
        'RFC 9855 5, RFC 5286 3.5, RFC 6987 2',
        { links: [%w[S F 1], %w[F D 1], %w[S A 1], ['A', 'D', 0xFFFF.to_s]] }, 'S', [:link, 'F'], 'D',
-       { unprotected: :costed_out }]
+       { unprotected: :costed_out }],
+      # RFC 5286 Figure 5 (docs/design/ti-lfa-hold.md): N2 reaches D
+      # through S before the failure, so N2, S's new primary after it,
+      # was not loop-free. N1 is the LFA; TI-LFA's repair follows the
+      # post-convergence path, through N2, with N2's Adj-SID to D. Once
+      # S's SPF installs the plain route through N2, a packet for D goes
+      # back to S until N2 converges: the micro-loop of RFC 5286 4.1.
+      [:ti_lfa_rfc5286_figure_5, "RFC 5286 Figure 5: the new primary N2 was not loop-free; the repair is N2's " \
+                                 'Adj-SID to D, on the post-convergence path',
+       'RFC 9855 5.3, RFC 5286 4.1',
+       { links: [%w[S E 1], %w[E D 1], %w[N2 S 1], %w[S N1 10], %w[N1 D 10], %w[N2 D 10]] }, 'S', [:link, 'E'], 'D',
+       { case: :p_and_q_adjacent, first_hop: 'N2', p: 'N2', q: 'D', segments: [[:adj, 'N2', 'D']] }]
     ].freeze
 
     # An inter-area and an external route behind the simulator

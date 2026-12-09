@@ -63,6 +63,7 @@ class TestFrrTiLfa < Test::Unit::TestCase
   # destination's index in the failed neighbor's SRGB. An unknown label is
   # recorded by whose it is (TiLfaLab#whose), since FRR hands out its SRLB
   # in no fixed order. FRR gives no backup on ti_lfa_p_and_q_adjacent,
+  # nor on ti_lfa_rfc5286_figure_5, the same case (measured 2026-12-09),
   # where the RFC has one, and gives one on ti_lfa_ecmp, where another
   # primary next hop is left. Its ospfd aborts on five entries, each in its
   # TI-LFA code, and nothing restarts it here: Figure 1 and 2 (signal 11,
@@ -85,7 +86,8 @@ class TestFrrTiLfa < Test::Unit::TestCase
     ti_lfa_lan_adj_sid: { crashed: true },
     ti_lfa_parallel_links: { crashed: true },
     ti_lfa_parallel_ecmp: { first_hop: 'F', segments: dropped([:index, 'D', 'D'], [:index, 'F', 'D']), link: 2 },
-    ti_lfa_costed_out: { none: true }
+    ti_lfa_costed_out: { none: true },
+    ti_lfa_rfc5286_figure_5: { none: true }
   }.freeze
 
   def frr_version = `#{FrrLab::FRR}/ospfd --version`[/version (\S+)/, 1]

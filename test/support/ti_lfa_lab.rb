@@ -151,10 +151,7 @@ class TiLfaLab
         sh "ip -n #{ns(s)} link set #{f.name} up"
       end
     end
-    if @sender
-      link_sender
-      prepare_forwarding
-    end
+    prepare
     @systems.each { frr?(_1) ? start_frr(_1) : start_core(_1) }
     self
   end
@@ -547,6 +544,19 @@ class TiLfaLab
 
   def state_file(name) = File.join(@dir, "#{name}.state.json")
 
+  # What the systems need before their daemons start: with sender: true,
+  # H and the PLR's kernel. A subclass may add its own.
+  def prepare
+    return unless @sender
+
+    link_sender
+    prepare_forwarding
+  end
+
+  # More of the core's configuration for +name+ (core_runner.rb's keys),
+  # for a subclass.
+  def core_options(_name) = {}
+
   def start_core(name)
     n = number(name)
     ifaces = interfaces(name).map do |f|
@@ -558,6 +568,7 @@ class TiLfaLab
             segment_routing: { srgb: [srgb(name), SRGB_SIZE], srlb: [srlb(name), SRLB_SIZE], index: n } }
     cfg[:ti_lfa] = { interfaces: ti_lfa_interfaces } if name == plr
     cfg[:fib] = true if name == plr && @sender
+    cfg.merge!(core_options(name))
     file = File.join(@dir, "#{name}.json")
     File.write(file, JSON.generate(cfg))
     @pids[name] = Process.spawn('ip', 'netns', 'exec', ns(name), RbConfig.ruby, "-I#{ROOT}/lib",

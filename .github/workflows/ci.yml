@@ -126,6 +126,8 @@ jobs:
   #   and the checks that each entry has FRR's answer.
   # flex is TI-LFA per algorithm (ti-lfa-flex-algo.md, step 8b): ospfd
   # alone, since no FRR ospfd takes part in a flexible algorithm.
+  # micro_loop_test.rb is RFC 5286 Figure 5's micro-loop (ti-lfa-hold.md,
+  # step 9a): ospfd as N2 in core, FRR as N2 in mixed.
   # test/unit/ci_ti_lfa_test.rb holds every test to exactly one part.
   interop-ti-lfa:
     name: interop-ti-lfa (${{ matrix.part }})
@@ -140,6 +142,7 @@ jobs:
             run: |
               test/integration/frr_ti_lfa_test.rb --name=/^test_core_/
               test/integration/kernel_ti_lfa_test.rb
+              test/integration/micro_loop_test.rb --name=/^test_core_/
           - part: areas-core
             run: test/integration/frr_ti_lfa_areas_test.rb --name=/^test_core_/
           - part: flex
@@ -148,6 +151,7 @@ jobs:
             run: |
               test/integration/frr_ti_lfa_test.rb --ignore-name=/^test_(core|frr_ti_lfa)_/
               test/integration/frr_ti_lfa_areas_test.rb --ignore-name=/^test_(core|frr_ti_lfa)_/
+              test/integration/micro_loop_test.rb --ignore-name=/^test_core_/
     steps:
       - uses: actions/checkout@v4
       - uses: actions/checkout@v4
