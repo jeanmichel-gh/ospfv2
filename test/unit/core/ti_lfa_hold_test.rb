@@ -32,8 +32,9 @@ class TestTiLfaHold < Test::Unit::TestCase
 
   # +n2_d+: N2's cost to D. +parallel+: a second S-N2 link. +x+: X,
   # 6.6.6.6, on two links from S, with [its cost from S, its cost to D].
-  # +hold+: the delay.
-  def build(n2_d: 10, parallel: false, x: nil, hold: DELAY, flex: false)
+  # +hold+: the delay. +no_adj_sid+: S has no Adj-SID to N2, so no
+  # extended link LSA of S's goes when an S-N2 adjacency does.
+  def build(n2_d: 10, parallel: false, x: nil, hold: DELAY, flex: false, no_adj_sid: false)
     @lab = CoreLab.new
     rids = { 'S' => '1.1.1.1', 'E' => '2.2.2.2', 'D' => '3.3.3.3', 'N2' => '4.4.4.4', 'N1' => '5.5.5.5', 'X' => '6.6.6.6' }
     links = [%w[S E 1], %w[E D 1], %w[S N2 1], %w[S N1 10], %w[N1 D 10], ['N2', 'D', n2_d.to_s]]
@@ -60,6 +61,7 @@ class TestTiLfaHold < Test::Unit::TestCase
       r.opaque = true
       sr = { srgb: [16_000 + (1000 * i), 1_000], srlb: [15_000, 1_000], index: i }
       sr[:flex_algo] = { K => { participate: true, index: 100 + i, definition: name == 'D' ? FAD : nil } } if flex
+      sr[:no_adj_sid] = @ifname[%w[S N2]] if no_adj_sid && name == 'S'
       r.segment_routing = sr
     end
     @s = @r['S']
@@ -271,6 +273,37 @@ class TestTiLfaHold < Test::Unit::TestCase
     assert @lab.run_until(0.5) { kernel.nil? }, kernel.inspect
     assert_nil label_route, 'the label route too'
     assert_equal 1, @s.neighbors.count { _1.router_id == A['4.4.4.4'] && _1.full? }, 'N2 is up'
+    assert after_spf(m)
+    refute_nil kernel, "the next SPF run's routes go in"
+  end
+
+  # The same, the repair failing 0.2 s before the delay ends, seen by S
+  # alone: no LSA says it yet (S's router-LSA waits for MinLSInterval,
+  # and S has no Adj-SID to N2 to flush), so the hold goes on, and its
+  # delay ends while SPF still waits. D stays withdrawn: its staged
+  # primary is N2, not loop-free, on the other S-N2 link. Only the next
+  # SPF run puts routes back (the owner's review of #131, P1).
+  def test_the_repair_fails_then_the_delay_ends_before_spf
+    build(parallel: true, no_adj_sid: true)
+    b = @s.ti_lfa_backups.routes[D]
+    n = spf_runs
+    both('S', 'E')
+    assert after_spf(n)
+    h = @s.ti_lfa_hold
+    assert h&.holding?
+    @lab.advance(h.until - @lab.loop.clock.now - 0.2)
+    assert h.holding?
+    link = @ifname[%w[S N2]].index(b.interface)
+    m = spf_runs
+    fail('S', 'N2', link)
+    @lab.advance(0.1)
+    assert h.holding?, 'no LSA has said it yet'
+    assert_nil kernel, 'withdrawn'
+    @lab.advance(0.2)
+    assert_equal :delay, h.reason, 'the delay is over'
+    assert_equal m, spf_runs, 'SPF has not run'
+    assert_nil kernel, 'still withdrawn, not the staged primary through N2'
+    assert_nil label_route, 'the label route too'
     assert after_spf(m)
     refute_nil kernel, "the next SPF run's routes go in"
   end

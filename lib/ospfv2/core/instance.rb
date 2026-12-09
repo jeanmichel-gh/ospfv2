@@ -557,14 +557,25 @@ module OSPFv2
       end
 
       # RFC 5286 section 4.1 b: the delay ran out with nothing changed, or
-      # the hold would have ended another way. Each staged primary goes in.
+      # the hold would have ended another way. Each staged primary goes in,
+      # but for a route whose repair failed during the hold: its staged
+      # primary was not loop-free, and no SPF run has seen the failure.
+      # It stays on its fallback or withdrawn until the next SPF run
+      # ("How the hold ends", check 4).
       def hold_timed_out(hold)
         return unless @ti_lfa_hold.equal?(hold) && hold.holding?
 
+        released = hold.release { |b| hold_repair_failed?(b) }
         hold.end!(:delay)
-        @ti_lfa_hold = nil
-        announce_hold_end(hold)
+        @ti_lfa_hold = nil if hold.routes.empty? && hold.flex.empty?
+        announce_hold_end(hold, released)
         @route_listeners.each { |l| l.call(Spf::Diff.new([], [], [])) } if compute_backups
+      end
+
+      # Whether the held repair +b+ failed: its interface is down, or its
+      # neighbor left Full.
+      def hold_repair_failed?(b)
+        !@interfaces[b.interface]&.up? || @failed_adjacencies.key?([b.interface, b.gateway])
       end
 
       # An LSA changed while a hold runs or waits for SPF. Part of the
@@ -602,8 +613,10 @@ module OSPFv2
         end
       end
 
-      def announce_hold_end(h)
-        h.counts.each do |k, n|
+      # +counts+: the routes per algorithm the end is about, the hold's by
+      # default.
+      def announce_hold_end(h, counts = h.counts)
+        counts.each do |k, n|
           log(:info, nil, "TI-LFA: #{k.zero? ? '' : "algorithm #{k}: "}hold over (#{h.reason}), " \
                           "#{n} route#{n == 1 ? '' : 's'}#{h.reason == :delay ? ' go to the new primary' : ' wait for SPF'}",
               kind: :ti_lfa, repair: { ended: true, reason: h.reason.to_s, routes: n, algorithm: k })

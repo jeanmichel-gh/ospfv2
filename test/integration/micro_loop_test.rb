@@ -76,34 +76,40 @@ class TestMicroLoop < Test::Unit::TestCase
     assert run.loop_proven?
   end
 
-  # The hold, as the design asks (step 9b): S's SPF ran while N2 still
-  # sent D through S, S kept the repair until after N2 converged, no
-  # probe crossed S-N2 both ways, and none was lost once S had its
-  # repair: no more loss than the repair alone.
-  def assert_held(run, s)
+  # The hold, as the design asks (step 9b): S kept the repair for its
+  # delay after its SPF run, no probe crossed S-N2 both ways, and none
+  # was lost once S had its repair: no more loss than the repair alone.
+  # With N2 held (+slow+), the order that makes the loop is required too:
+  # S's SPF ran while N2 still sent D through S, and S kept the repair
+  # until N2 converged. Without it, N2 may converge before S's SPF runs
+  # (FRR at 15 ms, S at 54 ms, in CI), so either order passes.
+  def assert_held(run, s, slow:)
     assert_converged(run, s)
-    assert_not_empty run.s_spf_runs, "S's SPF ran"
-    assert_operator run.s_spf_runs.first.first, :<, s[:n2_converged_ms], "S's SPF ran before N2 converged"
-    assert_operator s[:s_spf_ms], :>, s[:n2_converged_ms], 'S kept the repair until after N2 converged'
+    spf = run.s_spf_runs.first.first
+    assert_operator s[:s_spf_ms], :>=, spf + (S_HOLD * 1000) - 100, "S held the repair #{S_HOLD} s after its SPF run"
+    if slow
+      assert_operator spf, :<, s[:n2_converged_ms], "S's SPF ran before N2 converged"
+      assert_operator s[:s_spf_ms], :>, s[:n2_converged_ms], 'S kept the repair until after N2 converged'
+    end
     assert_equal 0, s[:looped], 'no probe crossed S-N2 both ways'
     late = run.lost.select { |n| (run.sent[n] - run.failed_at) * 1000 > s[:repair_ms] + (MicroLoopLab::INTERVAL * 1000) }
     assert_empty late, 'no probe lost once S had its repair'
   end
 
   def test_core_hold_with_n2_held
-    assert_held(*measure(n2_delay: N2_DELAY, s_hold: S_HOLD))
+    assert_held(*measure(n2_delay: N2_DELAY, s_hold: S_HOLD), slow: true)
   end
 
   def test_core_hold_natural
-    assert_held(*measure(s_hold: S_HOLD))
+    assert_held(*measure(s_hold: S_HOLD), slow: false)
   end
 
   def test_frr_n2_hold_with_n2_held
-    assert_held(*measure(frr: ['N2'], n2_delay: N2_DELAY, s_hold: S_HOLD))
+    assert_held(*measure(frr: ['N2'], n2_delay: N2_DELAY, s_hold: S_HOLD), slow: true)
   end
 
   def test_frr_n2_hold_natural
-    assert_held(*measure(frr: ['N2'], s_hold: S_HOLD))
+    assert_held(*measure(frr: ['N2'], s_hold: S_HOLD), slow: false)
   end
 
   def test_core_micro_loop_with_n2_held

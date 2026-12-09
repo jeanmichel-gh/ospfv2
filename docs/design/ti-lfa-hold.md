@@ -649,6 +649,15 @@ departs from the text, or settles what it left open:
   Q-space and needs no label. So a safe fallback other than the repair
   is the same neighbor on another link. The test has X on two links
   from S, as the design's "two links S to N1".
+- **A failed repair outlives the delay.** A held route whose repair
+  failed during the hold is not let go when the delay runs out: its
+  staged primary was not loop-free, and no SPF run has seen the
+  failure. It stays on its fallback or withdrawn until the next SPF
+  run; the other held routes take their staged primaries. `show.ti_lfa`
+  then shows the hold `ended`, reason `delay`, with those routes. The
+  window is real when no LSA of ours says the failure at once: the
+  router-LSA waits for MinLSInterval, and a link with no Adj-SID has no
+  extended link LSA to flush (the owner's review of #131).
 - **"Repair over" waits for the hold.** The `ended` event of
   `ti-lfa-repair-on-detection.md` is not told while a hold exists; the
   hold's own `ended` event says it.

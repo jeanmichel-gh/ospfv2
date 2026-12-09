@@ -235,11 +235,24 @@ module OSPFv2
         end
 
         # Held routes per algorithm, { 0 => n, N => m }.
-        def counts
+        def counts = self.class.counts(@routes, @flex)
+
+        def self.counts(routes, flex)
           out = {}
-          out[0] = @routes.size unless @routes.empty?
-          @flex.each_key { |n, _| out[n] = out.fetch(n, 0) + 1 }
+          out[0] = routes.size unless routes.empty?
+          flex.each_key { |n, _| out[n] = out.fetch(n, 0) + 1 }
           out
+        end
+
+        # Lets go of the held routes whose Backup the block does not keep,
+        # and returns their counts per algorithm. The delay ran out: those
+        # go to their staged primaries, the kept ones wait for SPF.
+        def release(&keep)
+          routes = @routes.reject { |_, b| keep.call(b) }
+          flex = @flex.reject { |_, b| keep.call(b) }
+          @routes = @routes.slice(*(@routes.keys - routes.keys))
+          @flex = @flex.slice(*(@flex.keys - flex.keys))
+          self.class.counts(routes, flex)
         end
 
         # Whether the repair +b+ of a held route goes out +ifname+ to
