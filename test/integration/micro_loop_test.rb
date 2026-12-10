@@ -119,12 +119,21 @@ class TestMicroLoop < Test::Unit::TestCase
   # moved, runs no SPF at S. The hold still starts on the failure alone:
   # the lab's SPF run before the cut (MicroLoopLab#fresh_snapshot). As
   # CI's failure of 2026-12-09, where FRR's N2 sent such an LSA late.
+  #
+  # Before the cut, S must hold N2's new index, with no SPF run since the
+  # move: so the change the hold sees is this one, not one from setup.
   def test_frr_n2_hold_after_opaque_change
     move_sid = lambda do |lab|
-      lab.vtysh('N2', 'configure', 'router ospf',
-                "segment-routing prefix #{lab.router_id('N2')}/32 index #{lab.number('N2') + 100}")
-      assert lab.wait_for(30) { lab.since_spf('S').any? { _1['advr'] == lab.router_id('N2') && _1['type'] == 10 } },
-             "N2's opaque LSA reached S and ran no SPF there: #{lab.since_spf('S').inspect}"
+      loopback = "#{lab.router_id('N2')}/32"
+      index = lab.number('N2') + 100
+      assert_not_equal [index], lab.prefix_sids('S', 'N2', loopback), "N2's index is not #{index} yet"
+      runs = lab.spf_count('S')
+      lab.vtysh('N2', 'configure', 'router ospf', "segment-routing prefix #{loopback} index #{index}")
+      learned = lab.wait_for(30) { lab.prefix_sids('S', 'N2', loopback) == [index] }
+      assert learned, "S learned N2's index #{index}: #{lab.prefix_sids('S', 'N2', loopback).inspect}"
+      assert_equal runs, lab.spf_count('S'), 'S ran no SPF on the new index'
+      assert(lab.since_spf('S').any? { _1['kind'] == 'lsa_changed' && _1['type'] == 10 && _1['advr'] == lab.router_id('N2') },
+             "the hold would see N2's changed LSA: #{lab.since_spf('S').inspect}")
     end
     assert_held(*measure(frr: ['N2'], n2_delay: N2_DELAY, s_hold: S_HOLD, before_cut: move_sid), slow: true)
   end

@@ -123,6 +123,16 @@ class MicroLoopLab < TiLfaLab
   # its last SPF run read the database.
   def since_spf(name) = Array(state(name)['since_spf'])
 
+  # How many SPF runs +name+ has made.
+  def spf_count(name) = state(name)['spf'].to_a.last&.fetch('n', nil)
+
+  # The algorithm-0 Prefix-SID indexes +name+ holds for +prefix+ from
+  # +advr+'s extended prefix LSAs.
+  def prefix_sids(name, advr, prefix)
+    sids = state(name).dig('extended_prefixes', router_id(advr), 'prefixes', prefix, 'sids').to_a
+    sids.select { _1['algorithm'].to_i.zero? }.map { _1['sid'] }
+  end
+
   # S's hold compares the database at the failure with the one its last
   # SPF run read (docs/design/ti-lfa-hold.md, "When"), and starts only if
   # every change is the failure. An opaque LSA runs no SPF, so one that
