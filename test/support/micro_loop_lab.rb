@@ -73,13 +73,17 @@ class MicroLoopLab < TiLfaLab
   # Runs the flow, +count+ probes from H to D, and takes S's link to E
   # down (E's end, so S loses carrier) +fail_after+ seconds in. Returns
   # the measurement (MicroLoopLab::Run).
-  def run(count: 600, fail_after: 1.5)
+  #
+  # +before_cut+, if given, is called once the lab is quiet: a test
+  # changes the database there.
+  def run(count: 600, fail_after: 1.5, before_cut: nil)
     settled_repair
     hold_frr_n2
     ok = wait_for(30) { kernel_route('S') == :primary && kernel_route('N2') == :through_s }
     raise "the kernels do not forward D through E yet: S #{s_route_line} N2 #{n2_route_line}\n#{report}" unless ok
 
     sleep QUIET
+    before_cut&.call(self)
     repair = Array(state('S').dig('ti_lfa', "#{destination}/32", 'labels'))
     raise "S has no repair to D: #{state('S')['ti_lfa'].inspect}" if repair.empty?
 
@@ -111,6 +115,10 @@ class MicroLoopLab < TiLfaLab
     Run.new(failed_at: failed_at, sent: sent, seen: seen, samples: samples, n2_delay: @n2_delay, repair: repair,
             s_spf: spf_runs('S'), n2_spf: frr?('N2') ? nil : spf_runs('N2'), s_hold: state('S')['hold'])
   end
+
+  # What S's hold would count against the failure now: the changes since
+  # its last SPF run read the database.
+  def since_spf(name) = Array(state(name)['since_spf'])
 
   # The wall clock, in seconds.
   def now = Process.clock_gettime(Process::CLOCK_REALTIME)
