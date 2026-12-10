@@ -223,6 +223,25 @@ class TestLsDbLinkStateDatabase < Test::Unit::TestCase
     }
   end
   
+  # The simulator runs with aging off by default, so its LSAs show age 0
+  # for ever. The routers age them in real time, so it must still refresh
+  # them on time, or they reach MaxAge there every hour (ospfv2 #136).
+  def test_refresh_with_aging_off
+    assert !LsAge.aging?, 'aging is off by default'
+    ls_db = LinkStateDatabase.new(:area_id=> 0)
+    ls_db.add_adjacency(1, 2, '192.168.2.1/24', 2)
+    # Due once older than this, in whole seconds.
+    ls_db.ls_refresh_time = 0
+    lsa = ls_db[1,1]
+    assert !ls_db.ls_refresh?(lsa), 'not yet'
+    sleep 1.1
+    assert_equal 0, lsa.ls_age.to_i, 'the shown age stays frozen'
+    assert ls_db.ls_refresh?(lsa), 'due on the wall clock'
+    ls_db.refresh
+    assert_equal 0x80000002, lsa.sequence_number.to_I
+    assert !ls_db.ls_refresh?(lsa), 'a new instance starts its time again'
+  end
+
   def test_to_hash
     ls_db = LinkStateDatabase.new(:area_id=> 0)
     ls_db.add_adjacency(1, 2, '192.168.2.1/24', 2)

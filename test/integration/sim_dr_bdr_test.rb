@@ -91,6 +91,28 @@ class TestSimDrBdr < Test::Unit::TestCase
     assert @core_log.none? { |l| l.include?('ERROR') }, @core_log.grep(/ERROR/).join("\n")
   end
 
+  # With aging off, the default, the simulator's LSAs show age 0 for
+  # ever, but the core ages its copies in real time. The simulator must
+  # still refresh them, or they reach MaxAge at the core every hour
+  # (ospfv2 #136). Its refresh timer ticks every 60 s.
+  def test_refreshes_with_aging_off
+    assert !LsAge.aging?, 'aging is off by default'
+    db = grid(2, 2)
+    db.ls_refresh_time = 1
+    start_core(9, 1)
+    start_sim(db)
+    wait_for(40, 'the core Full with the sim') { core_sees_sim(9) == :full }
+    seqs = -> { @loop.call { @cores[9].database.to_h { |_, l| [l.key, l.seq] } } }
+    ours = ->(h) { h.select { |k, _| k[0] == 1 && k[2] != 0x09090909 } }
+    wait_for(20, 'the grid in the core') { ours.(seqs.()).size >= 4 }
+    before = ours.(seqs.())
+    wait_for(90, "the grid's router LSAs refreshed") do
+      now = seqs.()
+      before.all? { |k, seq| now[k].to_i > seq }
+    end
+    assert_no_core_errors
+  end
+
   def test_adjacent_to_both_the_dr_and_the_bdr
     db = grid(3, 3)
     expected = db.all.map(&:key)

@@ -159,6 +159,12 @@ ospf> refresh               new sequence numbers for every simulated LSA
 ospf> aging on
 ```
 
+Aging is off by default: the simulator's LSAs show the age they were
+given, and `aging on` lets it grow. Either way the simulator refreshes
+each LSA it originates once it is older than its refresh time (2000 s,
+`lsdb.refresh_time` in the topology) on the wall clock, as RFC 2328 12.4
+asks, so the routers never see one reach MaxAge.
+
 ### Web dashboard and API
 
 The dashboard listens on 127.0.0.1 unless you pass an address. The JSON API behind it:
