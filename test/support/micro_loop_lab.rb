@@ -145,18 +145,24 @@ class MicroLoopLab < TiLfaLab
   # takes the initial delay, as without this run, and not the long one.
   # A change during that wait asks for one more run.
   def fresh_snapshot(name, tries: 3)
-    tries.times do
+    clean = lambda do
       s = state(name)
-      return if Array(s['since_spf']).empty? && s['spf_state'] == 'quiet'
+      Array(s['since_spf']).empty? && s['spf_state'] == 'quiet'
+    end
+    tries.times do
+      return if clean.call
 
-      unless Array(s['since_spf']).empty?
-        runs = s['spf'].to_a.last&.fetch('n', nil)
-        Process.kill('USR1', s.fetch('pid'))
-        ran = wait_for(30) { state(name)['spf'].to_a.last&.fetch('n', nil) != runs && !state(name)['spf_pending'] }
+      unless since_spf(name).empty?
+        runs = spf_count(name)
+        Process.kill('USR1', state(name).fetch('pid'))
+        ran = wait_for(30) { spf_count(name) != runs && !state(name)['spf_pending'] }
         raise "#{name} did not run SPF when asked: #{state(name)['spf'].inspect}" unless ran
       end
       wait_for(30) { state(name)['spf_state'] == 'quiet' } or raise "#{name}'s SPF did not return to quiet"
     end
+    # The last wait may have left it clean.
+    return if clean.call
+
     raise "#{name}'s database kept changing without SPF: #{since_spf(name).inspect}"
   end
 
