@@ -224,6 +224,8 @@ until stop
       # An SPF run is due (RFC 8405's delay): what the routes and backups
       # say is from before the database's last change.
       spf_pending: router.spf.pending?,
+      # RFC 8405's state: quiet, short_wait or long_wait.
+      spf_state: router.spf.state.to_s,
       spf: router.spf_log.last(5).map do |r|
         { n: r.n, delay: r.delay, triggered_at: r.triggered_at&.utc&.iso8601(3), time: r.time.utc.iso8601(3),
           reasons: r.reasons.first(3).map(&:to_s) }
