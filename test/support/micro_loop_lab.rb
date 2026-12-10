@@ -123,6 +123,16 @@ class MicroLoopLab < TiLfaLab
   # its last SPF run read the database.
   def since_spf(name) = Array(state(name)['since_spf'])
 
+  # How many SPF runs +name+ has made.
+  def spf_count(name) = state(name)['spf'].to_a.last&.fetch('n', nil)
+
+  # The algorithm-0 Prefix-SID indexes +name+ holds for +prefix+ from
+  # +advr+'s extended prefix LSAs.
+  def prefix_sids(name, advr, prefix)
+    sids = state(name).dig('extended_prefixes', router_id(advr), 'prefixes', prefix, 'sids').to_a
+    sids.select { _1['algorithm'].to_i.zero? }.map { _1['sid'] }
+  end
+
   # S's hold compares the database at the failure with the one its last
   # SPF run read (docs/design/ti-lfa-hold.md, "When"), and starts only if
   # every change is the failure. An opaque LSA runs no SPF, so one that
@@ -135,18 +145,24 @@ class MicroLoopLab < TiLfaLab
   # takes the initial delay, as without this run, and not the long one.
   # A change during that wait asks for one more run.
   def fresh_snapshot(name, tries: 3)
-    tries.times do
+    clean = lambda do
       s = state(name)
-      return if Array(s['since_spf']).empty? && s['spf_state'] == 'quiet'
+      Array(s['since_spf']).empty? && s['spf_state'] == 'quiet'
+    end
+    tries.times do
+      return if clean.call
 
-      unless Array(s['since_spf']).empty?
-        runs = s['spf'].to_a.last&.fetch('n', nil)
-        Process.kill('USR1', s.fetch('pid'))
-        ran = wait_for(30) { state(name)['spf'].to_a.last&.fetch('n', nil) != runs && !state(name)['spf_pending'] }
+      unless since_spf(name).empty?
+        runs = spf_count(name)
+        Process.kill('USR1', state(name).fetch('pid'))
+        ran = wait_for(30) { spf_count(name) != runs && !state(name)['spf_pending'] }
         raise "#{name} did not run SPF when asked: #{state(name)['spf'].inspect}" unless ran
       end
       wait_for(30) { state(name)['spf_state'] == 'quiet' } or raise "#{name}'s SPF did not return to quiet"
     end
+    # The last wait may have left it clean.
+    return if clean.call
+
     raise "#{name}'s database kept changing without SPF: #{since_spf(name).inspect}"
   end
 
