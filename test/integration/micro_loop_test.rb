@@ -42,10 +42,10 @@ class TestMicroLoop < Test::Unit::TestCase
     @lab&.stop
   end
 
-  def measure(frr: [], n2_delay: nil, s_hold: nil)
+  def measure(frr: [], n2_delay: nil, s_hold: nil, before_cut: nil)
     @lab = MicroLoopLab.new("ml#{Process.pid % 1000}", frr: frr, n2_delay: n2_delay, s_hold: s_hold).start
     # With a hold, the flow runs past its end.
-    run = @lab.run(count: s_hold ? 800 : 600)
+    run = @lab.run(count: s_hold ? 800 : 600, before_cut: before_cut)
     summary = run.summary
     puts "\n#{name}: #{JSON.generate(summary)}"
     [run, summary]
@@ -113,6 +113,20 @@ class TestMicroLoop < Test::Unit::TestCase
 
   def test_frr_n2_hold_with_n2_held
     assert_held(*measure(frr: ['N2'], n2_delay: N2_DELAY, s_hold: S_HOLD), slow: true)
+  end
+
+  # An opaque LSA that came after S's last SPF run, here N2's Prefix-SID
+  # moved, runs no SPF at S. The hold still starts on the failure alone:
+  # the lab's SPF run before the cut (MicroLoopLab#fresh_snapshot). As
+  # CI's failure of 2026-12-09, where FRR's N2 sent such an LSA late.
+  def test_frr_n2_hold_after_opaque_change
+    move_sid = lambda do |lab|
+      lab.vtysh('N2', 'configure', 'router ospf',
+                "segment-routing prefix #{lab.router_id('N2')}/32 index #{lab.number('N2') + 100}")
+      assert lab.wait_for(30) { lab.since_spf('S').any? { _1['advr'] == lab.router_id('N2') && _1['type'] == 10 } },
+             "N2's opaque LSA reached S and ran no SPF there: #{lab.since_spf('S').inspect}"
+    end
+    assert_held(*measure(frr: ['N2'], n2_delay: N2_DELAY, s_hold: S_HOLD, before_cut: move_sid), slow: true)
   end
 
   def test_frr_n2_hold_natural

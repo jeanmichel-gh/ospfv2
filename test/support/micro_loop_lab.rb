@@ -73,13 +73,20 @@ class MicroLoopLab < TiLfaLab
   # Runs the flow, +count+ probes from H to D, and takes S's link to E
   # down (E's end, so S loses carrier) +fail_after+ seconds in. Returns
   # the measurement (MicroLoopLab::Run).
-  def run(count: 600, fail_after: 1.5)
+  #
+  # +before_cut+, if given, is called once the lab is quiet, before S's
+  # snapshot is made fresh: a test changes the database there.
+  def run(count: 600, fail_after: 1.5, before_cut: nil)
     settled_repair
     hold_frr_n2
     ok = wait_for(30) { kernel_route('S') == :primary && kernel_route('N2') == :through_s }
     raise "the kernels do not forward D through E yet: S #{s_route_line} N2 #{n2_route_line}\n#{report}" unless ok
 
     sleep QUIET
+    before_cut&.call(self)
+    fresh_snapshot('S') if @s_hold
+    ok = wait_for(30) { kernel_route('S') == :primary && kernel_route('N2') == :through_s }
+    raise "the kernels do not forward D through E after S's SPF run: S #{s_route_line} N2 #{n2_route_line}" unless ok
     repair = Array(state('S').dig('ti_lfa', "#{destination}/32", 'labels'))
     raise "S has no repair to D: #{state('S')['ti_lfa'].inspect}" if repair.empty?
 
@@ -110,6 +117,37 @@ class MicroLoopLab < TiLfaLab
     sent = File.readlines(probes).to_h { JSON.parse(_1) }
     Run.new(failed_at: failed_at, sent: sent, seen: seen, samples: samples, n2_delay: @n2_delay, repair: repair,
             s_spf: spf_runs('S'), n2_spf: frr?('N2') ? nil : spf_runs('N2'), s_hold: state('S')['hold'])
+  end
+
+  # What S's hold would count against the failure now: the changes since
+  # its last SPF run read the database.
+  def since_spf(name) = Array(state(name)['since_spf'])
+
+  # S's hold compares the database at the failure with the one its last
+  # SPF run read (docs/design/ti-lfa-hold.md, "When"), and starts only if
+  # every change is the failure. An opaque LSA runs no SPF, so one that
+  # came after S's last run stays in that comparison and stops the hold
+  # (other_changes): twice in CI with FRR as N2 (2026-12-09, run
+  # 48419625159). When something has changed, S runs SPF once before the
+  # cut, so the failure is the only change.
+  #
+  # Then S waits out RFC 8405's holddown (10 s), so the failure's SPF run
+  # takes the initial delay, as without this run, and not the long one.
+  # A change during that wait asks for one more run.
+  def fresh_snapshot(name, tries: 3)
+    tries.times do
+      s = state(name)
+      return if Array(s['since_spf']).empty? && s['spf_state'] == 'quiet'
+
+      unless Array(s['since_spf']).empty?
+        runs = s['spf'].to_a.last&.fetch('n', nil)
+        Process.kill('USR1', s.fetch('pid'))
+        ran = wait_for(30) { state(name)['spf'].to_a.last&.fetch('n', nil) != runs && !state(name)['spf_pending'] }
+        raise "#{name} did not run SPF when asked: #{state(name)['spf'].inspect}" unless ran
+      end
+      wait_for(30) { state(name)['spf_state'] == 'quiet' } or raise "#{name}'s SPF did not return to quiet"
+    end
+    raise "#{name}'s database kept changing without SPF: #{since_spf(name).inspect}"
   end
 
   # The wall clock, in seconds.

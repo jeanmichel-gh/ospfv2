@@ -183,11 +183,29 @@ end
 
 stop = false
 %w[TERM INT].each { |sig| trap(sig) { stop = true } }
+# USR1 asks for an SPF run, so the database the next run compares
+# against is the one the router holds now (MicroLoopLab#fresh_snapshot).
+spf_asked = false
+trap('USR1') { spf_asked = true }
+correlation = OSPFv2::Core::TiLfa::Correlation
 
 until stop
   state = loop_.call do
+    if spf_asked
+      spf_asked = false
+      router.spf.trigger(:config, 'test: a fresh snapshot', source: { source: 'test' })
+    end
+    # The database the last SPF run read, kept while a hold is configured.
+    snap = router.instance_variable_get(:@spf_snapshot)
     {
+      pid: Process.pid,
       sampled_at: Process.clock_gettime(Process::CLOCK_MONOTONIC),
+      # What changed since the last SPF run read the database, as the
+      # hold's comparison sees it (ti-lfa-hold.md, "When"); nil without
+      # a hold. An opaque LSA runs no SPF, so its change stays here.
+      since_spf: snap && correlation.changes(snap, correlation.snapshot(router)).map do |c|
+        { kind: c.kind.to_s, type: c.key[0], ls_id: OSPFv2::Core::Addr.to_s(c.key[1]), advr: OSPFv2::Core::Addr.to_s(c.advr) }
+      end,
       neighbors: router.neighbor_summaries.map { |n| n.slice(:router_id, :address, :state, :opaque) },
       virtual_links: router.virtual_links.values.map do |v|
         { neighbor_id: OSPFv2::Core::Addr.to_s(v.neighbor_id), full: v.full_neighbors.any? }
@@ -206,6 +224,8 @@ until stop
       # An SPF run is due (RFC 8405's delay): what the routes and backups
       # say is from before the database's last change.
       spf_pending: router.spf.pending?,
+      # RFC 8405's state: quiet, short_wait or long_wait.
+      spf_state: router.spf.state.to_s,
       spf: router.spf_log.last(5).map do |r|
         { n: r.n, delay: r.delay, triggered_at: r.triggered_at&.utc&.iso8601(3), time: r.time.utc.iso8601(3),
           reasons: r.reasons.first(3).map(&:to_s) }
