@@ -80,7 +80,20 @@ class LsAge
     raise ArgumentError, "Invalid Argument #{age}" unless age.is_a?(Integer)
     @age=age
     @start = Clock.now
+    @born = LsAge.wall
   end
+
+  # Seconds since this age was set, on the wall clock, whether aging is on
+  # or not, capped at MaxAge. An originator refreshes on it (RFC 2328
+  # 12.4, event 1): the routers that hold the LSA age it in real time, so
+  # a frozen age must not stop the refresh (ospfv2 #136).
+  def elapsed
+    return @age if @age >= OSPFv2::MaxAge
+    [(@age + LsAge.wall - @born).to_i, OSPFv2::MaxAge].min
+  end
+
+  # The wall clock, in seconds, for elapsed.
+  def self.wall = Process.clock_gettime(Process::CLOCK_MONOTONIC)
 
   # Current age. Aging stops at MaxAge. An age already at or above MaxAge,
   # such as a DoNotAge value (RFC 1793, high bit set), is left as is.
@@ -92,6 +105,7 @@ class LsAge
   def reset(age=nil)
     @age = age if age
     @start = Clock.now
+    @born = LsAge.wall
   end
 
   def aging?

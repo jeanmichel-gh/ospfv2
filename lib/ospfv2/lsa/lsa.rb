@@ -509,8 +509,10 @@ module OSPFv2
       @_csum=value
     end
     
+    # Due once the instance is older than +refresh_time+ on the wall
+    # clock, even with aging off (LsAge#elapsed).
     def refresh?(refresh_time)
-      ls_age.to_i > refresh_time
+      [ls_age.to_i, ls_age.elapsed].max > refresh_time
     end
     
     def seqn
