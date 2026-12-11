@@ -938,3 +938,77 @@ was asked for 9b.
 One point beyond the review: the same argument reaches the repair
 itself, which `ti-lfa-held-backups.md` already keeps until the next SPF
 run. The hold does not change that. Question 9 asks whether it should.
+
+## Proposed: opaque changes and the hold (question 10)
+
+From the review of #133, 2026-12-10. **Proposed, not approved.** No
+code changes until the owner answers.
+
+### What ospfd does today
+
+"When" counts opaque routing content as a change: an extended link
+LSA's Adj-SIDs and attributes, an extended prefix LSA's Prefix-SIDs,
+and an RI LSA's SR-Algorithm, SRGB, SRLB and FADs. So any such change
+since the previous SPF run is "an unrelated topological change" (RFC
+5286 section 4.1 c), and the hold does not start.
+
+An opaque LSA runs no SPF unless flex-algo reads it (`lsdb_changed`).
+So a change that came well before the failure is still in the next
+run's comparison. In `micro_loop_test.rb` FRR as N2 sent such an LSA
+during setup, and the hold ended as `other_changes` twice in CI on
+2026-12-09. #133 made the lab run SPF before the cut. On a real router
+the same LSA would still stop the hold.
+
+### What the RFCs say
+
+- RFC 5286 section 4.1 (read in `specs/`): the alternate SHOULD stop
+  being used "if notification of an unrelated topological change in
+  the network is received" (c). It does not say whether a SID change
+  is topological.
+- RFC 8333 section 5.3, "Local Events" (not in `specs/`; read on
+  rfc-editor.org for this proposal): an implementation "SHOULD
+  implement logic to correlate the protocol messages (LSP/LSA) received
+  during the SPF scheduling period". If the change is "a single local
+  link failure", the router MAY delay; "otherwise, the regular IP
+  convergence MUST be used". It does not mention SIDs or opaque LSAs.
+- RFC 9350 section 13 (not in `specs/`; read on rfc-editor.org) defines
+  how an algorithm's paths are computed. It says nothing about a
+  definition or attribute that changes, so it is not cited for this.
+
+### The proposal
+
+Classify each opaque change, instead of counting all of them:
+
+1. **It changes an algorithm's topology:** a FAD, a router's
+   SR-Algorithm, or a link's attributes that an algorithm reads. That
+   algorithm's held routes are not held. Algorithm 0's routes are held
+   if algorithm 0 reads none of it.
+2. **It changes a held repair's labels:** an SRGB or SRLB, a
+   Prefix-SID, or an Adj-SID that a held repair's label stack uses
+   (P's or Q's Node-SID, the destination's Prefix-SID, an Adj-SID on
+   the repair path). That route is not held. Its repair is not valid.
+3. **Anything else:** for example the Prefix-SID of a prefix no held
+   repair uses. It is not topological. The hold starts, if the failure
+   is otherwise the only change.
+
+Class 1 and 2 decide per route. The hold then starts with the routes
+that remain. "When" already compares snapshots, not arrivals, so the
+order in which the two ends' LSAs arrive does not matter. That stays
+true, and a test checks it in both orders.
+
+*Recommended: approve the three classes, per route.* The simpler
+alternative is to keep today's rule (any opaque change stops the whole
+hold), which is safe but loses the hold to changes that cannot affect
+it.
+
+### Tests, if approved
+
+- Unit, on `Correlation` and a hold: one case for each class, each
+  failing before. Class 2 with a repair whose stack uses the changed
+  SID, and one whose stack does not.
+- Both orders of arrival: the far end's LSA before our detection, and
+  after it.
+- Namespace, in `micro_loop_test.rb`: N2's Prefix-SID moved before the
+  cut, without the lab's SPF run. Whether that SID is in S's repair
+  stack decides class 2 or 3. The test must read the stack first and
+  say which case it is.
