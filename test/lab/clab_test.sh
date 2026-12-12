@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # The containerlab lab, end to end: "ospfv2 lab new --containerlab", the
 # images built, the ring deployed with containerlab, every adjacency Full,
-# the simulated area's routes on ospfd and BIRD, and ospfd going the
+# the simulated area's routes on ospfd and BIRD, every router pinging the
+# others' loopbacks, and ospfd going the
 # other way round when the link from FRR fails. Needs containerlab and
 # sudo. KEEP_LAB=1 leaves the lab up (routescope's CI uses it).
 #
@@ -62,6 +63,8 @@ ospfd_full() { cli 'show ospf neighbor' | grep -Eq "Full +$1 "; }
 ospfd_routes() { local n; n="$(cli 'show route protocol ospf | count' | grep -o '[0-9]\+' | head -1)"; [ "${n:-0}" -ge 250 ]; }
 bird_routes() { local n; n="$(birdc show route protocol ospf1 count | grep -o '^[0-9]\+' | head -1)"; [ "${n:-0}" -ge 250 ]; }
 ospfd_via() { docker exec clab-$NAME-ospfd ip route get "$1" | grep -q "via $2 "; }
+# Each router pings with its own image's ping: ospfv2 and ospfv2-bird carry one.
+reaches() { docker exec clab-$NAME-$1 ping -c 1 -W 1 -q "$2"; }
 
 step "lab folder"
 ruby bin/ospfv2 lab new "$DIR" --containerlab
@@ -91,6 +94,11 @@ wait_for 60 "bird has them too" bird_routes
 # known; the steps around it wait too.
 wait_for 30 "ospfd reaches FRR's loopback straight over eth1" ospfd_via 2.2.2.2 10.0.23.1
 check "ospfd takes the ring's MTU from the kernel" sh -c "docker exec clab-$NAME-ospfd ospf-cli -c 'show ospf interface detail' | grep -q 'MTU: 9500'"
+
+step "forwarding: every router pings the other loopbacks"
+for pair in frr:3.3.3.3 frr:4.4.4.4 ospfd:2.2.2.2 ospfd:4.4.4.4 bird:2.2.2.2 bird:3.3.3.3; do
+  wait_for 30 "${pair%%:*} reaches ${pair#*:}" reaches "${pair%%:*}" "${pair#*:}"
+done
 
 step "a link fails: ospfd goes round by BIRD"
 docker exec clab-$NAME-frr ip link set eth2 down
