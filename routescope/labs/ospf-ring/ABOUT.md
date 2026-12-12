@@ -34,6 +34,10 @@ Images: `ospfv2:latest` and `ospfv2-bird:latest`, built in the ospfv2 checkout (
 
 Start it from routescope's Labs panel, or in this folder: `sudo containerlab deploy -t ospf-ring.clab.yml`.
 
+## Forwarding
+
+The lab forwards. From any of `frr`, `ospfd` and `bird`, `ping` reaches the other two loopbacks, 2.2.2.2, 3.3.3.3 and 4.4.4.4. A ping with no source leaves from the ring link's address, which OSPF advertises, so the answer comes back. Measured on 2026-12-12: all six pairs answered 17 s after the start. `sim` is the simulator: its grid and edge are LSAs, not routers, and nothing there answers a ping.
+
 ## Walkthrough
 
 A teaching walkthrough of the lab, in routescope. Numbers below were measured on 2026-12-09.
