@@ -52,6 +52,15 @@ module OSPFv2
 
       def self.from_three(octets) = ("\0".b + octets).unpack1('N')
 
+      # A length or count the codec works out itself: past its field's
+      # +max+ it would wrap on the wire, so it raises. TLVs, LSAs and
+      # packets all use it.
+      def self.computed(name, value, max)
+        return value if value <= max
+
+        raise ArgumentError, "#{name} would be #{value}, past its field's #{max}"
+      end
+
       # +arg+: nil (with +fields+), a Hash, octets, or an instance.
       def initialize(arg = nil, **fields)
         case arg
@@ -71,7 +80,7 @@ module OSPFv2
       def encode
         v = value.b
         pad = @pad&.bytesize == -v.bytesize % 4 ? @pad : "\0" * (-v.bytesize % 4)
-        [type, v.bytesize].pack('nn') + v + pad + trailer
+        [type, Tlv.computed('TLV length', v.bytesize, 0xffff)].pack('nn') + v + pad + trailer
       end
 
       # Octets past the padding, kept when the TLV was read alone.

@@ -147,6 +147,17 @@ class TestCoreLsa < Test::Unit::TestCase
     bad[18, 2] = [8].pack('n')
     assert_raise(Lsa::Error) { Lsa.parse(bad) }
   end
+
+  # A length or count the codec works out must fit its field, or it
+  # raises: it never wraps through pack.
+  def test_a_computed_length_past_its_field_raises
+    e = assert_raise(ArgumentError) { Lsa.build(type: 10, ls_id: '4.0.0.0', advr: '1.1.1.1', seq: 1, body: 'x'.b * 0xffec) }
+    assert_match(/LSA length would be 65536, past its field's 65535/, e.message)
+    assert_equal 0xffff, Lsa.build(type: 10, ls_id: '4.0.0.0', advr: '1.1.1.1', seq: 1, body: 'x'.b * 0xffeb).length
+    link = { type: 3, id: 1, data: 0xffffffff, metric: 1 }
+    assert_raise(ArgumentError) { Lsa.router(advr: 1, seq: 1, links: [link] * 0x10000) }
+    assert_raise(ArgumentError) { Lsa.network(dr_address: 1, advr: 1, mask: 0, attached: [1] * 0x4000, seq: 1) }
+  end
 end
 
 class TestCoreWire < Test::Unit::TestCase
@@ -258,6 +269,15 @@ class TestCoreWire < Test::Unit::TestCase
     raw[12, 2] = "\0\0"
     raw[12, 2] = [Wire.inet_checksum(raw)].pack('n')
     assert_raise(Wire::Error) { Wire.decode(raw) }
+  end
+
+  def test_a_computed_packet_length_past_its_field_raises
+    hello = ->(n) { Wire::Hello.new(netmask: 0, hello_interval: 10, options: 2, priority: 1, dead_interval: 40, dr: 0, bdr: 0, neighbors: [1] * n) }
+    e = assert_raise(ArgumentError) { Wire.encode(hello.(16_373), router_id: RID, area_id: 0) }
+    assert_match(/packet length would be 65536, past its field's 65535/, e.message)
+    assert_equal 0xffff - 3, Wire.encode(hello.(16_372), router_id: RID, area_id: 0).unpack1('@2n')
+    big = Lsa.build(type: 10, ls_id: '4.0.0.0', advr: '1.1.1.1', seq: 1, body: 'x'.b * 40_000)
+    assert_raise(ArgumentError) { Wire.encode(Wire::LinkStateUpdate.new(lsas: [big, big]), router_id: RID, area_id: 0) }
   end
 
   def test_batches_respect_the_room

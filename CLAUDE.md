@@ -193,6 +193,10 @@ Each of these is in the code. Follow it there, and in new code.
   past its own padding too, as `trailer`, and writes them back. A list
   hands each TLV only its own octets. The simulator's codec does not
   keep this rule yet (measured 2026-12-14).
+* **A length the core codec works out must fit its field, or it
+  raises** (`Tlv.computed`): a TLV's length, an LSA's length and # links,
+  a packet's length, Asla's mask lengths. The simulator's codec still
+  wraps them (measured 2026-12-14).
 
 ## Interop in stages, and receive policies
 

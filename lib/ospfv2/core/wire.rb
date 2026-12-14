@@ -157,7 +157,8 @@ module OSPFv2
       # Builds a packet and authenticates it with +auth+.
       def encode(body, router_id:, area_id:, auth: NULL_AUTH)
         payload = body.encode
-        hdr = [VERSION, body.class.type, HEADER_SIZE + payload.bytesize, router_id, area_id, 0, 0, 0, 0]
+        length = Tlv.computed('packet length', HEADER_SIZE + payload.bytesize, 0xffff)
+        hdr = [VERSION, body.class.type, length, router_id, area_id, 0, 0, 0, 0]
               .pack('CCnNNnnNN')
         auth.seal((hdr + payload).b)
       end

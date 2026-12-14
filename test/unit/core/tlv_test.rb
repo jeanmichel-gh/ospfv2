@@ -62,6 +62,27 @@ class TestCoreTlv < Test::Unit::TestCase
     end
   end
 
+  # A length the codec works out must fit its field, or it raises: it
+  # never wraps through pack.
+  def test_a_computed_length_past_its_field_raises
+    cases = {
+      'Unknown' => -> { Tlv::Unknown.new(type: 999, value: 'ff' * 0x10000) },
+      'SrAlgorithm' => -> { RI::SrAlgorithm.new(algorithms: [1] * 0x10000) },
+      'Srlg' => -> { XL::Srlg.new(srlgs: [1] * 0x4000) },
+      'Link, by its sub-TLVs' => -> { XL::Link.new(link_type: 1, link_id: 1, link_data: 1, subs: [XL::Srlg.new(srlgs: [1] * 0x3ffc)]) },
+      'Fad, by its sub-TLVs' => -> { RI::Fad.new(algorithm: 128, subs: [RI::FadExcludeSrlg.new(srlgs: [1] * 0x3ffe)]) }
+    }
+    cases.each do |name, build|
+      e = assert_raise(ArgumentError, name) { build.().encode }
+      assert_match(/TLV length would be \d+, past its field's 65535/, e.message, name)
+    end
+    assert_equal 0xffff, Tlv::Unknown.new(type: 999, value: 'ff' * 0xffff).encode.unpack1('@2n')
+    # The ASLA's mask lengths, whole words, are one octet each.
+    assert_raise(ArgumentError) { XL::Asla.new(sabm_bits: [2016]) }
+    assert_raise(ArgumentError) { XL::Asla.new(udabm: [2016]) }
+    assert_equal 252, XL::Asla.new(sabm_bits: [2015]).encode.getbyte(4)
+  end
+
   # A list hands each TLV only the octets its length and padding give it.
   def test_a_list_hands_each_tlv_its_own_octets
     a = RI::SrAlgorithm.new(algorithms: [0])
