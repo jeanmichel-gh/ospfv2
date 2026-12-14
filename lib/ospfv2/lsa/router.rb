@@ -216,7 +216,7 @@ module OSPFv2
     # +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
     def encode
       lsa = []
-      lsa << [@nwveb,0,@links.size].pack('CCn')
+      lsa << [@nwveb,0,Core::Tlv.computed('# links', @links.size, 0xffff)].pack('CCn')
       lsa << @links.collect { |x| x.encode } unless @links.empty?
       super(lsa.join)
     end

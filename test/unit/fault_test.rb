@@ -70,4 +70,14 @@ class TestFault < Test::Unit::TestCase
     e = assert_raise(ArgumentError) { F.entry(:bogus) }
     assert_match(/unknown fault :bogus; the faults are opaque_as_in_stub, /, e.message)
   end
+
+  # A length the builders work out must fit its field, or it raises.
+  def test_a_computed_length_past_its_field_raises
+    e = assert_raise(ArgumentError) { F.tlv(999, 'x' * 0x10000) }
+    assert_match(/TLV length would be 65536, past its field's 65535/, e.message)
+    assert_equal 0xffff, F.tlv(999, 'x' * 0xffff).unpack1('@2n')
+    e = assert_raise(ArgumentError) { F.asla([], sabm: "\x10".b * 256) }
+    assert_match(/SABM length would be 256, past its field's 255/, e.message)
+    assert_equal 255, F.asla([], sabm: "\x10".b * 255).getbyte(4)
+  end
 end

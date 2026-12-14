@@ -126,6 +126,7 @@ length
 
 require_relative '../infra/ospf_common'
 require_relative '../infra/ospf_constants'
+require_relative '../core/tlv'
 require_relative '../ie/id'
 require_relative '../ie/ls_type'
 require_relative '../ie/ls_age'
@@ -383,7 +384,7 @@ module OSPFv2
       lsa << encode_header
       lsa << content
       lsa = lsa.join
-      lsa[18..19]= @_size = [lsa.size].pack('n')
+      lsa[18..19]= @_size = [Core::Tlv.computed('LSA length', lsa.size, 0xffff)].pack('n')
       lsa[16..17]= self.csum = cheksum(lsa[2..-1], 15).pack('CC')
       lsa
     end

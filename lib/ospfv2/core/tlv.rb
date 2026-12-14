@@ -12,6 +12,10 @@ module OSPFv2
     # four give the same object, and #encode is the measure. Building
     # never validates: OSPFv2::Validation says what is wrong.
     #
+    # A TLV read alone, or copied, keeps the octets past its padding as
+    # its +trailer+, sends them back and shows them in its Hash, in hex.
+    # A list hands each TLV only the octets its length gives it.
+    #
     # Types are found through a registry. An unknown one is kept as
     # Tlv::Unknown with its octets and encoded back unchanged.
     class Tlv
@@ -48,11 +52,20 @@ module OSPFv2
 
       def self.from_three(octets) = ("\0".b + octets).unpack1('N')
 
+      # A length or count the codec works out itself: past its field's
+      # +max+ it would wrap on the wire, so it raises. TLVs, LSAs and
+      # packets all use it.
+      def self.computed(name, value, max)
+        return value if value <= max
+
+        raise ArgumentError, "#{name} would be #{value}, past its field's #{max}"
+      end
+
       # +arg+: nil (with +fields+), a Hash, octets, or an instance.
       def initialize(arg = nil, **fields)
         case arg
-        when nil then set(fields)
-        when Hash then set(arg.transform_keys(&:to_sym))
+        when nil then set(trailer_from(fields))
+        when Hash then set(trailer_from(arg.transform_keys(&:to_sym)))
         when String then parse(arg.b)
         when self.class then parse(arg.encode)
         else raise ArgumentError, "a #{self.class.name.split('::').last} from #{arg.class}?"
@@ -67,10 +80,16 @@ module OSPFv2
       def encode
         v = value.b
         pad = @pad&.bytesize == -v.bytesize % 4 ? @pad : "\0" * (-v.bytesize % 4)
-        [type, v.bytesize].pack('nn') + v + pad
+        [type, Tlv.computed('TLV length', v.bytesize, 0xffff)].pack('nn') + v + pad + trailer
       end
 
-      def to_hash = { type: type }.merge(fields)
+      # Octets past the padding, kept when the TLV was read alone.
+      def trailer = @trailer || ''.b
+
+      def to_hash
+        h = { type: type }.merge(fields)
+        trailer.empty? ? h : h.merge(trailer: trailer.unpack1('H*'))
+      end
 
       def to_shex = encode.unpack1('H*')
 
@@ -86,8 +105,17 @@ module OSPFv2
         raise Error, 'a TLV needs 4 octets' if octets.bytesize < 4
         _, len = octets.unpack('nn')
         raise Error, "TLV of length #{len} in #{octets.bytesize - 4} octets" if len > octets.bytesize - 4
-        @pad = octets.byteslice(4 + len, -len % 4) if octets.bytesize >= 4 + len + (-len % 4)
+        if octets.bytesize >= 4 + len + (-len % 4)
+          @pad = octets.byteslice(4 + len, -len % 4)
+          @trailer = octets.byteslice((4 + len + (-len % 4))..)
+        end
         decode(octets.byteslice(4, len))
+      end
+
+      # +fields+ without :trailer, which is kept, from hex.
+      def trailer_from(fields)
+        @trailer = [fields[:trailer]].pack('H*') if fields.key?(:trailer)
+        fields.except(:trailer)
       end
 
       # An opaque LSA's body: its TLVs, through the subclass's TLVS

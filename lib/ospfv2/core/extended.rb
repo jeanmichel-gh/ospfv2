@@ -482,8 +482,8 @@ module OSPFv2
             APPLICATIONS.index(l.to_s.upcase) or raise ArgumentError, "no application #{l.inspect}; they are #{APPLICATIONS.join}"
           end + Array(f[:sabm_bits]).map { Integer(_1) }
           user = Array(f[:udabm]).map { Integer(_1) }
-          @sabm_length = Integer(f.fetch(:sabm_length) { minimal(std) })
-          @udabm_length = Integer(f.fetch(:udabm_length) { minimal(user) })
+          @sabm_length = Integer(f.fetch(:sabm_length) { Tlv.computed('SABM length', minimal(std), 0xff) })
+          @udabm_length = Integer(f.fetch(:udabm_length) { Tlv.computed('UDABM length', minimal(user), 0xff) })
           @sabm = mask(std, @sabm_length)
           @udabm = mask(user, @udabm_length)
           @reserved = Integer(f.fetch(:reserved, 0))

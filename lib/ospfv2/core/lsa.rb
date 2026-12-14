@@ -174,7 +174,7 @@ module OSPFv2
       # Builds an LSA and fills in length and checksum.
       def self.build(type:, ls_id:, advr:, seq:, body:, options: 0x02, age: 0)
         hdr = [age, options, type, Addr.to_i(ls_id), Addr.to_i(advr), seq & 0xffff_ffff, 0,
-               LsaHeader::SIZE + body.bytesize].pack('nCCNNNnn')
+               Tlv.computed('LSA length', LsaHeader::SIZE + body.bytesize, 0xffff)].pack('nCCNNNnn')
         raw = (hdr + body).b
         raw[16, 2] = Fletcher.compute(raw)
         new(raw)
@@ -312,7 +312,7 @@ module OSPFv2
       end
 
       def self.router(advr:, seq:, links:, flags: 0, options: 0x02, age: 0)
-        body = [flags, 0, links.size].pack('CCn')
+        body = [flags, 0, Tlv.computed('# links', links.size, 0xffff)].pack('CCn')
         links.each do |l|
           body << [Addr.to_i(l[:id]), Addr.to_i(l[:data]), l[:type], 0, l[:metric]].pack('NNCCn')
         end

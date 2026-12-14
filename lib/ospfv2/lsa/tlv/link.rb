@@ -9,6 +9,7 @@
 #++
 
 require_relative 'tlv'
+require_relative '../../core/tlv'
 
 module OSPFv2
 
@@ -87,7 +88,7 @@ module OSPFv2
 
     def encode
       tlvs = encoded_tlvs
-      [@tlv_type, tlvs.size, tlvs].pack('nna*')
+      [@tlv_type, OSPFv2::Core::Tlv.computed('TLV length', tlvs.size, 0xffff), tlvs].pack('nna*')
     end
 
     def __parse(s)

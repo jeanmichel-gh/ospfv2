@@ -114,6 +114,7 @@ require_relative '../ie/id'
 require_relative '../ie/ospf_version'
 require_relative '../ie/packet_type'
 require_relative '../ie/au_type'
+require_relative '../core/tlv'
 
 module OSPFv2
   
@@ -154,10 +155,10 @@ module OSPFv2
     end
     
     def encode(payload='',router_id=@router_id)
-      @_len = 24 + payload.size
+      @_len = Core::Tlv.computed('packet length', 24 + payload.size, 0xffff)
       packet = @ospf_version.encode
       packet << @packet_type.encode
-      packet << [24 + payload.size].pack('n')
+      packet << [@_len].pack('n')
       packet << router_id.encode
       packet << area_id.encode
       packet << [0].pack('n')

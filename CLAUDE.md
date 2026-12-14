@@ -189,6 +189,16 @@ Each of these is in the code. Follow it there, and in new code.
   No patches on core classes such as `Class` or `IPAddr`. A few old
   helpers on `String` and `Symbol` remain (`REVIEW.md` item 7); add none.
 * `# frozen_string_literal: true` at the top of every Ruby file.
+* **A core TLV read alone, or copied, keeps every octet it is given**,
+  past its own padding too, as `trailer`, and writes them back. A list
+  hands each TLV only its own octets. The simulator's codec does not
+  keep this rule yet (measured 2026-12-14).
+* **A length the codec works out must fit its field, or it raises**
+  (`Core::Tlv.computed`). In the core: a TLV's length, an LSA's length
+  and # links, a packet's length, Asla's mask lengths. In the
+  simulator: a packet's length, an LSA's length, a router-LSA's # links,
+  a link's # TOS, and a TE Link TLV's length. In `Fault`'s builders: a
+  TLV's length and an ASLA's SABM length.
 
 ## Interop in stages, and receive policies
 
