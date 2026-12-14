@@ -290,8 +290,6 @@ module OSPFv2
       packet << @backup_designated_router_id.encode
       packet << neighbors.encode if neighbors
       super packet.join
-    rescue Exception => e
-      p e
     end
     
     private

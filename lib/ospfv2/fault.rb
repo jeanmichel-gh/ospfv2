@@ -122,7 +122,7 @@ module OSPFv2
 
     def tlv(type, value)
       value = value.b
-      [type, value.bytesize].pack('nn') + value + ("\0" * (-value.bytesize % 4))
+      [type, Core::Tlv.computed('TLV length', value.bytesize, 0xffff)].pack('nn') + value + ("\0" * (-value.bytesize % 4))
     end
 
     def three(n) = [n].pack('N').byteslice(1, 3)
@@ -172,7 +172,7 @@ module OSPFv2
     # (RFC 9350 section 12, bit 3), no UDABM, then +attributes+.
     def asla(attributes, sabm: "\x10\0\0\0")
       sabm = sabm.b
-      tlv(10, [sabm.bytesize, 0, 0].pack('CCn') + sabm + attributes.join.b)
+      tlv(10, [Core::Tlv.computed('SABM length', sabm.bytesize, 0xff), 0, 0].pack('CCn') + sabm + attributes.join.b)
     end
 
     # TE Metric (RFC 3630 section 2.5.5; RFC 9492 section 6.4).

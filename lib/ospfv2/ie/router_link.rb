@@ -21,6 +21,7 @@
 #++
 
 require_relative '../infra/ospf_common'
+require_relative '../core/tlv'
 require_relative './id'
 require_relative './metric'
 require_relative './mt_metric'
@@ -78,7 +79,7 @@ module OSPFv2
       rlink << link_id.encode
       rlink << link_data.encode
       rlink << router_link_type.encode
-      rlink << [mt_metrics.size].pack('C')
+      rlink << [Core::Tlv.computed('# TOS', mt_metrics.size, 0xff)].pack('C')
       rlink << metric.encode('n')
       rlink << mt_metrics.collect { |x| x.encode }
       rlink.join
