@@ -7,6 +7,7 @@ description: >
   out. r3 still holds them but does not pass them on: a route learned
   from one iBGP peer is not sent to another. When the link comes back,
   the session and the routes return. Measures both.
+capture: [r2]
 timeout: 120
 
 steps:

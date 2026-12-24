@@ -4,6 +4,7 @@ description: >
   The simulator takes its link to edge down: edge's 50 summaries and 200
   externals go from SR Linux and from ospfd behind it, then come back
   when the link does. Measures how long ospfd takes each way.
+capture: [ospfd]
 timeout: 180
 
 steps:
