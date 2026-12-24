@@ -1,7 +1,7 @@
 ---
 title: "SR-MPLS in OSPF: ospfd and FRR, the interop check"
 tags: [ospf, sr, mpls]
-role: interop
+role: test
 ---
 # SR-MPLS in OSPF: ospfd and FRR
 

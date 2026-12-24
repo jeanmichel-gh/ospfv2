@@ -1,7 +1,7 @@
 ---
 title: ospfd TI-LFA, tested with FRR
 tags: [ospf, sr, mpls]
-role: interop
+role: test
 ---
 # ospfd TI-LFA, tested with FRR
 

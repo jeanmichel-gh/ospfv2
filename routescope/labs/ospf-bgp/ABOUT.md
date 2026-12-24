@@ -18,7 +18,7 @@ Two AS domains. AS 65000 runs OSPF: the simulator (a 3x3 grid behind it), ospfd,
                                                                  r2-r3: 10.1.23.0/30
 ```
 
-The BGP labs reuse the names r1, r2 and r3. Each lab's containers are named `clab-LAB-NODE`, so the labs can run side by side.
+The scenario `link-down` shuts the r1-r2 link. r1 loses r2's routes, though r3 still has them: a route learned from one iBGP peer is not sent to another.
 
 Images: `ospfv2:latest` and `ospfv2-bird:latest`, built in the ospfv2 checkout (`docker build -t ospfv2 --build-context bfd4r=../bfd4r . && docker compose --profile bird build bird`), and FRR (`docker pull quay.io/frrouting/frr:10.2.1`).
 

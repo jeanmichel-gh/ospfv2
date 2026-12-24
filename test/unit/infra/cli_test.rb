@@ -139,9 +139,7 @@ class TestCLI < Test::Unit::TestCase
   end
 
   def test_lab_new_bgp_labs
-    { '--bgp' => ['bgp-ibgp', %w[r1 r2 r3], %w[r1/frr.conf r1/daemons r2/frr.conf r3/bird.conf]],
-      '--ospf-bgp' => ['ospf-bgp', %w[sim ospfd asbr r1 r2 r3], %w[sim/sim.yml ospfd/ospfd.conf asbr/frr.conf asbr/daemons r1/frr.conf r2/frr.conf r3/bird.conf]],
-      '--isis-bgp' => ['isis-bgp', %w[i1 i2 i3 asbr r1 r2 r3], %w[i1/frr.conf i1/daemons asbr/frr.conf r1/frr.conf r3/bird.conf]] }
+    { '--ospf-bgp' => ['ospf-bgp', %w[sim ospfd asbr r1 r2 r3], %w[sim/sim.yml ospfd/ospfd.conf asbr/frr.conf asbr/daemons r1/frr.conf r2/frr.conf r3/bird.conf scenarios/link-down.yml]] }
       .each do |flag, (name, nodes, files)|
       Dir.mktmpdir do |d|
         dir = File.join(d, name)
@@ -160,14 +158,16 @@ class TestCLI < Test::Unit::TestCase
     end
   end
 
-  def test_the_isis_bgp_lab_runs_isisd_not_ospfd
-    %w[i1 i2 i3 asbr].each do |n|
-      d = File.read(File.join(OSPFv2::CLI::ISIS_BGP_TEMPLATE, n, 'daemons'))
-      assert_match(/^isisd=yes/, d, n)
-      assert_match(/^ospfd=no/, d, n)
-      assert_match(/^router isis LAB/, File.read(File.join(OSPFv2::CLI::ISIS_BGP_TEMPLATE, n, 'frr.conf')), n)
+  # Flags of two labs that are gone: they still make a lab, and say which.
+  def test_the_flags_of_the_labs_gone_make_ospf_bgp
+    %w[--bgp --isis-bgp].each do |flag|
+      Dir.mktmpdir do |d|
+        rc, _, err = run_cli('lab', 'new', File.join(d, 'lab'), '--no-git', flag)
+        assert_equal 0, rc, flag
+        assert_match(/the lab of #{flag} is gone, this makes ospf-bgp$/, err)
+        assert File.file?(File.join(d, 'lab/ospf-bgp.clab.yml')), flag
+      end
     end
-    assert_match(/^bgpd=yes/, File.read(File.join(OSPFv2::CLI::ISIS_BGP_TEMPLATE, 'asbr/daemons')))
   end
 
   def test_the_ospf_bgp_lab_keeps_its_lsdb_small
@@ -248,7 +248,7 @@ class TestCLI < Test::Unit::TestCase
       about = File.read(File.join(dir, 'ABOUT.md'))
       # routescope's front matter first (its docs/design/lab-organization.md),
       # then the heading.
-      assert_match(/\A---\ntitle: .+\ntags: \[[a-z, -]+\]\nrole: (main|interop|reference)\n---\n# \S/, about, "#{lab}: ABOUT.md")
+      assert_match(/\A---\ntitle: .+\ntags: \[[a-z, -]+\]\nrole: (main|interop|reference|test)\n---\n# \S/, about, "#{lab}: ABOUT.md")
       ignore = File.readlines(File.join(dir, '.gitignore'), chomp: true)
       %w[recordings/ *-run/* !*-run/.gitkeep clab-*/ .*.clab.yml.bak *.sav *.tmp *.broken *.kernel *.rollback.*].each do |line|
         assert_include ignore, line, "#{lab}: .gitignore"
@@ -260,8 +260,8 @@ class TestCLI < Test::Unit::TestCase
   # For one release, the old template paths lead to the same folders.
   def test_the_old_example_paths_are_symlinks_to_the_labs
     examples = File.expand_path('../../../examples', __dir__)
-    { 'lab' => 'ospf-lab', 'clab-lab' => 'ospf-ring', 'srl-lab' => 'ospf-srl', 'bgp-lab' => 'bgp-ibgp',
-      'ospf-bgp-lab' => 'ospf-bgp', 'isis-bgp-lab' => 'isis-bgp' }.each do |old, lab|
+    { 'lab' => 'ospf-lab', 'clab-lab' => 'ospf-ring', 'srl-lab' => 'ospf-srl',
+      'ospf-bgp-lab' => 'ospf-bgp' }.each do |old, lab|
       path = File.join(examples, old)
       assert File.symlink?(path), old
       assert_equal "../routescope/labs/#{lab}", File.readlink(path), old

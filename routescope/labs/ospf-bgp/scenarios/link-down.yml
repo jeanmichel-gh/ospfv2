@@ -1,7 +1,8 @@
 # A scenario for routescope's Scenarios panel (routescope docs/scenarios.md).
 name: Lose the r1-r2 link
 description: >
-  The sessions run on the link addresses and there is no IGP. When the
+  In AS 65001 the sessions run on the link addresses and there is no
+  IGP. When the
   r1-r2 link fails, r1 loses r2's routes once the hold time (9 s) runs
   out. r3 still holds them but does not pass them on: a route learned
   from one iBGP peer is not sent to another. When the link comes back,
