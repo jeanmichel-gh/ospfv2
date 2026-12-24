@@ -14,6 +14,7 @@ description: >
   Then a link in the simulated area fails and comes back, and a ring
   link fails and comes back. Each pause says where to look and gives
   commands to paste; press Resume to go on.
+capture: [frr, bird]
 timeout: 3600
 
 steps:

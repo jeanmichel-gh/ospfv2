@@ -24,3 +24,7 @@ Measured on ospflab, 2026-11-28, ospfd at ospfv2 `a065d34` (`test/lab/sr_test.sh
 - `ip route show proto 89` on o1: `10.255.0.4 encap mpls 17004 via 10.0.12.2`, ospfd pushing the label for o4's loopback.
 - `ospf-cli -c 'show mpls label'` lists the same table, and `show ospf segment-routing` every router's SRGB and Node-SID. Each router's label table is its kernel's.
 - A ping from o1's loopback to o4's crosses on labels: tcpdump shows 17004 from o1 to o2, 18004 from o2 to o3, and plain IP from o3 to o4. The ospfv2 image has no `ping`: run the host's in o1's network namespace, `sudo nsenter -t $(docker inspect -f '{{.State.Pid}}' clab-ospf-sr-o1) -n ping -I 10.255.0.1 10.255.0.4`.
+
+## Scenario
+
+`link-down` takes the link from o2 to o3 down. o1 loses the routes and labels of o3 and o4 and keeps o2's; with the link back, the same labels return, since a Node-SID's index does not change. Its recording on `o1` has the LSAs that say so.

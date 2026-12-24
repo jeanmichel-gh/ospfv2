@@ -4,6 +4,7 @@ description: >
   FRR's link to ospfd fails. ospfd reaches FRR's loopback the other way
   round, through BIRD, at cost 20; when the link comes back, directly
   again at cost 10. Measures both.
+capture: [frr, bird]
 timeout: 120
 
 steps:

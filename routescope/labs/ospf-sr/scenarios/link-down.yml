@@ -1,0 +1,40 @@
+# A scenario for routescope's Scenarios panel (routescope docs/scenarios.md).
+name: The far end goes, and its labels with it
+description: >
+  o1 sends to o4 with label 17004, taken from o2's block. The link from
+  o2 to o3 fails: o1 loses the routes and the labels of o3 and o4, and
+  keeps o2's. The link comes back, and the same labels with it, since a
+  Node-SID's index does not change. The recording on o1 has the LSAs that
+  say so: o2's Router-LSA without the link, then with it.
+capture: [o1]
+timeout: 180
+
+steps:
+  - expect: { neighbors: { node: o2, full: 2 } }
+    within: 60
+  - expect: { route: { node: o1, prefix: 10.255.0.4/32, label: 17004 } }
+    within: 30
+  - expect: { mpls_label: { node: o1, label: 16004, op: swap, out_label: 17004, state: installed } }
+    within: 15
+  - expect: { mpls_label: { node: o2, label: 17004, op: swap, out_label: 18004, state: installed } }
+    within: 15
+  - mark: o2 to o3 down
+  - interface: o2:eth2
+    state: down
+  - expect: { route: { node: o1, prefix: 10.255.0.4/32, present: false } }
+    within: 30
+    measure: withdrawn
+  - expect: { mpls_label: { node: o1, label: 16004, present: false } }
+    within: 15
+  - expect: { mpls_label: { node: o1, label: 16003, present: false } }
+    within: 15
+  - expect: { mpls_label: { node: o1, label: 16002, state: installed } }
+    within: 15
+  - mark: o2 to o3 back
+  - interface: o2:eth2
+    state: up
+  - expect: { route: { node: o1, prefix: 10.255.0.4/32, label: 17004 } }
+    within: 60
+    measure: restored
+  - expect: { mpls_label: { node: o1, label: 16004, op: swap, out_label: 17004, state: installed } }
+    within: 15
