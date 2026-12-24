@@ -126,6 +126,9 @@ class TestMicroLoop < Test::Unit::TestCase
     move_sid = lambda do |lab|
       loopback = "#{lab.router_id('N2')}/32"
       index = lab.number('N2') + 100
+      # N2's LSAs may have come after S's last SPF run too. S's snapshot
+      # must hold them first, or the move below shows as lsa_added.
+      lab.fresh_snapshot('S')
       assert_not_equal [index], lab.prefix_sids('S', 'N2', loopback), "N2's index is not #{index} yet"
       runs = lab.spf_count('S')
       lab.vtysh('N2', 'configure', 'router ospf', "segment-routing prefix #{loopback} index #{index}")
