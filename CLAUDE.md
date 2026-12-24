@@ -289,13 +289,13 @@ plan and its decisions are in `docs/console-plan.md` and
 **A lab is a folder**: `lab.yml` or `NAME.clab.yml`, plus one config per
 node, an `ABOUT.md` and a `.gitignore` for runtime state. The labs live in
 `routescope/labs/<lab>/`, named for the lab: ospf-lab, ospf-ring,
-ospf-srl, bgp-ibgp, ospf-bgp, isis-bgp, ospf-bfd, ospf-sr, ospf-sr-frr,
+ospf-srl, ospf-bgp, ospf-bfd, ospf-sr, ospf-sr-frr,
 ospf-tilfa. Each is complete as committed; no step generates files. routescope's `routescope-labs install ospfv2/<lab>`
 copies one into `~/labs/ospfv2/<lab>` (routescope's
 `docs/design/labs-layout.md`). `ospfv2 lab new DIR` stays one release: it
 copies from `routescope/labs/`, makes a git repository, and prints the
 `routescope-labs` line. Flags pick the lab: none for the compose lab,
-`--containerlab`, `--srlinux`, `--bgp`, `--ospf-bgp`, `--isis-bgp`; ospf-bfd
+`--containerlab`, `--srlinux`, `--ospf-bgp`; ospf-bfd
 and the newer labs have no flag (`CLI::LABS`). The
 old `examples/` paths are symlinks for that release. routescope runs
 compose labs with this repo's `docker-compose.yml`.
@@ -316,8 +316,12 @@ deprecation, so ospfv2 can always merge first without breaking the
 console. A feature that spans both is two linked pull requests, ospfv2
 first. A field that routescope reads is worth a test here.
 
-The labs hold more than OSPF. The BGP and IS-IS labs
-(`routescope/labs/bgp-ibgp`, `ospf-bgp`, `isis-bgp`) are FRR and BIRD; the bgp4r lab lives in
+ospf-bfd, ospf-sr-frr and ospf-tilfa have role `test`: a gate runs them,
+and routescope's menu leaves them out (routescope's
+`docs/design/lab-consolidation.md`).
+
+The labs hold more than OSPF. `routescope/labs/ospf-bgp` has a BGP AS of
+FRR and BIRD; the bgp4r lab lives in
 bgp4r's own docs. `docs/lab-commands.md` is the runbook for all of them.
 
 ## Testing

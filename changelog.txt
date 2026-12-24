@@ -1,5 +1,9 @@
 === Unreleased
 
+* The labs bgp-ibgp and isis-bgp are gone, with examples/bgp-lab and
+  examples/isis-bgp-lab. ospf-bgp has the same iBGP mesh, and takes
+  bgp-ibgp's link-down scenario. lab new --bgp and --isis-bgp make
+  ospf-bgp and say so
 * ospfd runs BFD for its neighbors: bfd-liveness-detection on an
   interface, with minimum-interval and multiplier, as on Junos. The
   sessions are bfdd4r's, from bfd4r, which the image now starts beside

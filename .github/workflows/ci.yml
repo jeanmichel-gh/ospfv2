@@ -453,8 +453,8 @@ jobs:
           docker images --digests --format '{{.Repository}}:{{.Tag}} {{.Digest}}' 2>/dev/null | grep -i frr || echo "no FRR image"
           dpkg-query -W -f='native frr ${Version}\n' frr 2>/dev/null || echo "no native FRR"
 
-  # The BGP labs: three iBGP speakers in one AS (FRR, FRR, BIRD), then an
-  # OSPF domain redistributed into BGP and carried into that AS.
+  # The BGP lab: an OSPF domain redistributed into BGP and carried into an
+  # AS of three iBGP speakers (FRR, FRR, BIRD).
   bgp:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-latest
@@ -474,9 +474,7 @@ jobs:
           ruby-version: '3.3'
       - run: bash -c "$(curl -sL https://get.containerlab.dev)"
       - run: test/lab/pull.sh quay.io/frrouting/frr:10.2.1
-      - run: test/lab/bgp_test.sh ibgp
-      - run: SKIP_BUILD= test/lab/bgp_test.sh ospf-bgp
-      - run: SKIP_BUILD=1 test/lab/bgp_test.sh isis-bgp
+      - run: test/lab/bgp_test.sh ospf-bgp
       # What FRR this job ran (routescope protocol-conventions.md,
       # amendment 1's rule 5): each FRR image on the machine with its
       # digest, and native FRR's version. Images stay named by tag.

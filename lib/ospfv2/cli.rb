@@ -75,9 +75,7 @@ module OSPFv2
           ospfv2 lab new DIR [--no-git]        copy the router lab to DIR (for one release: use routescope-labs)
           ospfv2 lab new DIR --containerlab    the containerlab lab: a ring of FRR, ospfd and BIRD
           ospfv2 lab new DIR --srlinux         the same with Nokia SR Linux
-          ospfv2 lab new DIR --bgp             three iBGP speakers (FRR, BIRD) in one AS
           ospfv2 lab new DIR --ospf-bgp        an OSPF domain redistributed into BGP
-          ospfv2 lab new DIR --isis-bgp        an IS-IS domain redistributed into BGP
           ospfv2 capture [-i IFACE] [-r FILE]  OSPF packets dissected, one JSON line each
           ospfv2 -i ADDR/LEN -g CxR ...        original command line (ospfv2 -h for flags)
 
@@ -184,26 +182,22 @@ module OSPFv2
     # lab. routescope-labs installs them; lab new copies them for one more
     # release. examples/<old name> are symlinks to them for that release.
     LABS_DIR = File.expand_path('../../routescope/labs', __dir__)
-    LAB_NAMES = { compose: 'ospf-lab', clab: 'ospf-ring', srl: 'ospf-srl', bgp: 'bgp-ibgp',
-                  ospf_bgp: 'ospf-bgp', isis_bgp: 'isis-bgp' }.freeze
+    LAB_NAMES = { compose: 'ospf-lab', clab: 'ospf-ring', srl: 'ospf-srl',
+                  ospf_bgp: 'ospf-bgp' }.freeze
     # Every lab in routescope/labs. lab new copies those above only: it
     # stays one release, and labs newer than it come by routescope-labs.
     LABS = (LAB_NAMES.values + %w[ospf-bfd ospf-sr ospf-sr-frr ospf-tilfa]).freeze
     LAB_TEMPLATE = File.join(LABS_DIR, 'ospf-lab')
     CLAB_TEMPLATE = File.join(LABS_DIR, 'ospf-ring')
     SRL_TEMPLATE = File.join(LABS_DIR, 'ospf-srl')
-    BGP_TEMPLATE = File.join(LABS_DIR, 'bgp-ibgp')
     OSPF_BGP_TEMPLATE = File.join(LABS_DIR, 'ospf-bgp')
-    ISIS_BGP_TEMPLATE = File.join(LABS_DIR, 'isis-bgp')
 
     # The containerlab templates: their topology file, and what they need
     # first (images), for the message after lab new.
     CLAB_LABS = {
       clab: ['ospf-ring.clab.yml', 'images ospfv2 and ospfv2-bird first'],
       srl: ['ospf-srl.clab.yml', 'image ospfv2 first, and SR Linux: docker pull ghcr.io/nokia/srlinux:26.3.1'],
-      bgp: ['bgp-ibgp.clab.yml', 'images FRR and ospfv2-bird first'],
-      ospf_bgp: ['ospf-bgp.clab.yml', 'images ospfv2, ospfv2-bird and FRR first'],
-      isis_bgp: ['isis-bgp.clab.yml', 'images FRR and ospfv2-bird first']
+      ospf_bgp: ['ospf-bgp.clab.yml', 'images ospfv2, ospfv2-bird and FRR first']
     }.freeze
 
     # Copies the router lab from routescope/labs into a new folder and makes
@@ -211,9 +205,9 @@ module OSPFv2
     # one release: routescope-labs install does this for every repository,
     # and lab new says so. --containerlab copies the containerlab lab
     # instead: a ring of point-to-point links. --srlinux copies the
-    # containerlab lab with Nokia SR Linux. --bgp: three iBGP speakers in
-    # one AS. --ospf-bgp: an OSPF domain whose routes reach another AS by
-    # BGP. --isis-bgp: the same with IS-IS.
+    # containerlab lab with Nokia SR Linux. --ospf-bgp: an OSPF domain whose
+    # routes reach another AS, three iBGP speakers, by BGP. --bgp and
+    # --isis-bgp named labs that are gone: they make ospf-bgp and say so.
     def cmd_lab(argv)
       sub = argv.shift
       raise ArgumentError, "lab needs a subcommand: lab new DIR" unless sub == 'new'
@@ -223,9 +217,13 @@ module OSPFv2
         o.on('--no-git') { git = false }
         o.on('--containerlab') { kind = :clab }
         o.on('--srlinux') { kind = :srl }
-        o.on('--bgp') { kind = :bgp }
+        %w[--bgp --isis-bgp].each do |flag|
+          o.on(flag) do
+            kind = :ospf_bgp
+            @err.puts "ospfv2: the lab of #{flag} is gone, this makes ospf-bgp"
+          end
+        end
         o.on('--ospf-bgp') { kind = :ospf_bgp }
-        o.on('--isis-bgp') { kind = :isis_bgp }
       end.parse!(argv)
       name = LAB_NAMES.fetch(kind)
       template = File.join(LABS_DIR, name)
