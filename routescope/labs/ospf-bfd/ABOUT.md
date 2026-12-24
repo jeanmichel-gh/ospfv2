@@ -1,7 +1,7 @@
 ---
 title: "BFD for OSPF: ospfd and FRR, the interop check"
 tags: [ospf, bfd]
-role: interop
+role: test
 ---
 # BFD for OSPF: ospfd and FRR
 
