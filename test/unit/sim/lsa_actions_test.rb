@@ -176,6 +176,68 @@ class TestSimulatorLsaActions < Test::Unit::TestCase
     assert_equal 0, ext.ls_age.to_i
   end
 
+  # The router acks the MaxAge copy while the new instance waits, and
+  # RFC 2328 14 has both drop it. The new one goes out all the same.
+  def ack(type, id, advr) = @sim.ls_db.ls_ack(@sim.ls_db.lookup(type, id, advr))
+
+  def test_a_route_back_while_the_flush_is_acked_is_not_lost
+    sim(INTERVAL)
+    before = ext.sequence_number.to_I
+    @sim.routes_withdraw('edge', '50.0.1.0/24')
+    assert @sim.routes_advertise('edge', '50.0.1.0/24')[:deferred_ms].positive?
+    ack(:as_external, '50.0.1.0', '10.0.0.1')
+    assert_nil ext
+    row = @sim.routes_advertise('edge', '50.0.1.0/24')
+    assert row[:deferred_ms].positive?, 'asked again, it still waits'
+    sleep INTERVAL + 0.2
+    assert_equal [0, before + 1], [ext.ls_age.to_i, ext.sequence_number.to_I]
+    assert @sim.routes_advertise('edge', '50.0.1.0/24')[:already]
+  end
+
+  def test_a_route_withdrawn_again_while_it_waits_stays_withdrawn
+    sim(INTERVAL)
+    @sim.routes_withdraw('edge', '50.0.1.0/24')
+    @sim.routes_advertise('edge', '50.0.1.0/24')
+    assert @sim.routes_withdraw('edge', '50.0.1.0/24')[:already]
+    ack(:as_external, '50.0.1.0', '10.0.0.1')
+    sleep INTERVAL + 0.2
+    assert_nil ext
+    assert_equal 0, @sim.snapshot[:counts][:deferred]
+    assert_equal 0, @sim.routes_advertise('edge', '50.0.1.0/24')[:age], 'and it can come back'
+  end
+
+  def test_refresh_all_does_not_lose_a_flushed_lsa_either
+    sim(INTERVAL)
+    @sim.lsa_flush('as_external', '50.0.1.0', '10.0.0.1')
+    @sim.refresh_all
+    ack(:as_external, '50.0.1.0', '10.0.0.1')
+    sleep INTERVAL + 0.2
+    assert_equal 0, ext.ls_age.to_i
+  end
+
+  # A router LSA that waits comes back with the links it has when it goes.
+  def test_a_flushed_router_lsa_comes_back_with_its_links_of_then
+    sim(INTERVAL)
+    @sim.lsa_flush('router', '0.1.0.1', '0.1.0.1')
+    @sim.lsa_refresh('router', '0.1.0.1', '0.1.0.1')
+    ack(:router, '0.1.0.1', '0.1.0.1')
+    @sim.link_down('r1c1--r1c2')
+    sleep INTERVAL + 0.2
+    lsa = @sim.ls_db.find_router_lsa('0.1.0.1')
+    refute lsa.has_link?(1, '0.1.0.2')
+    assert lsa.has_link?(1, '0.2.0.1')
+  end
+
+  def test_a_stop_while_a_route_waits_keeps_it
+    sim(INTERVAL)
+    before = ext.sequence_number.to_I
+    @sim.routes_withdraw('edge', '50.0.1.0/24')
+    @sim.routes_advertise('edge', '50.0.1.0/24')
+    ack(:as_external, '50.0.1.0', '10.0.0.1')
+    @sim.stop
+    assert_equal [0, before + 1], [ext.ls_age.to_i, ext.sequence_number.to_I]
+  end
+
   def test_after_the_interval_it_goes_out_at_once
     sim(0.1)
     @sim.lsa_refresh('router', '0.1.0.1', '0.1.0.1')

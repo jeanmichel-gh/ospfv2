@@ -81,6 +81,7 @@ module OSPFv2
       @faults = {}       # [type, ls_id, advr] => the last fault LSA sent (OSPFv2::Fault)
       @releaser = nil    # the thread that sends held instances when due
       @behaviour = nil   # the behaviour running (Fault::BEHAVIOURS)
+      @start = nil       # aging and MinLSInterval as it started, for #changes
       @log = log || StringIO.new
       build_lsdb
       build_neighbor(transport, debug)
@@ -94,6 +95,7 @@ module OSPFv2
         restore if flushed?
         @neighbor.start
         @started_at = Time.now
+        @start ||= { aging: aging?, min_ls_interval: @min_ls_interval }
         event :info, "neighbor started on #{settings.interface} (router id #{rid_s(settings.router_id)}, area #{rid_s(settings.area)})"
       end
       self
@@ -138,7 +140,9 @@ module OSPFv2
         l.down!
         reoriginate @ls_db.link_down(l.lsdb_link), "link #{l.name} down"
         # The link's Adj-SIDs go with it (RFC 8665 section 7.4.1).
-        sr_link_lsas(l).each { |x| flush_one(x, "link #{l.name} down: its Adj-SID") unless @flushed_lsas.key?(x.key) }
+        sr_link_lsas(l).each do |x|
+          @flushed_lsas.key?(x.key) ? @held.delete(x.key) : flush_one(x, "link #{l.name} down: its Adj-SID")
+        end
         l
       end
     end
@@ -210,8 +214,7 @@ module OSPFv2
     def refresh_all
       synchronize do
         next restore if flushed?
-        @flushed_lsas.each_value { reinsert(_1) }
-        @flushed_lsas.clear
+        @flushed_lsas.values.each { bring_back(_1) }
         reoriginate(@ls_db.all_proxied, 'refresh of all originated LSAs')
       end
     end
@@ -595,7 +598,10 @@ module OSPFv2
     def lsa_flush(type, ls_id, advr)
       synchronize do
         key = lsa_key(type, ls_id, advr)
-        next lsa_row(@flushed_lsas[key]) if @flushed_lsas.key?(key)
+        if @flushed_lsas.key?(key)
+          @held.delete(key) # it was on its way back
+          next lsa_row(@flushed_lsas[key])
+        end
         l = own_lsa(key)
         if l.equal?(@sim_lsa)
           raise PermissionError, "#{describe(l)} links the area to the router under test; stop the neighbor instead"
@@ -611,6 +617,7 @@ module OSPFv2
       synchronize do
         kind, key = route_key(router, prefix)
         row = if @flushed_lsas.key?(key)
+                @held.delete(key) # it was on its way back
                 lsa_row(@flushed_lsas[key]).merge(already: true)
               else
                 l = @ls_db.lookup(key.dup) or raise NotFound, "#{kind} #{prefix} of #{router} is not in the database"
@@ -636,6 +643,98 @@ module OSPFv2
         { kind: kind, router: router, prefix: prefix }.merge(row)
       end
     end
+
+    # ---- what changed, and the area put back
+    # (routescope docs/design/injectors-and-simulators.md)
+
+    # What is not as the topology file and the start say, whoever changed
+    # it: one row each, { kind:, name:, from:, to:, text: }, in the order
+    # of the file. A route on its way back, held by MinLSInterval, is not
+    # a change any more. The Adj-SIDs of a down link go unsaid: the link
+    # is there.
+    def changes
+      synchronize do
+        rows = []
+        add = ->(kind, name, text, from = nil, to = nil) { rows << { kind: kind, name: name, from: from, to: to, text: text }.compact }
+        if @behaviour
+          p = @behaviour[:params].slice(:router, :link).values.compact
+          add.(:behaviour, @behaviour[:name].to_s, "behaviour #{[@behaviour[:name], *p].join(' ')} running")
+        end
+        @links.each do |l|
+          add.(:flap, l.name, "#{l.name} flapping") if @flaps[l.id]&.alive?
+          add.(:link, l.name, "#{l.name} #{l.up? ? 'up' : 'down'}", state(l.spec.up?), state(l.up?)) if l.up? != l.spec.up?
+          add.(:metric, l.name, "#{l.name} metric #{l.spec.metric} to #{l.metric}", l.spec.metric, l.metric) if l.metric != l.spec.metric
+        end
+        if flushed?
+          add.(:flush, 'every LSA', 'every LSA flushed')
+        else
+          flushed_rows.each { add.(*_1) }
+        end
+        add.(:fault, 'faults', "#{plural(@faults.size, 'fault LSA')} sent") unless @faults.empty?
+        if @start
+          add.(:neighbor, 'neighbor', 'hellos stopped') unless running? || (@behaviour && @behaviour[:thread])
+          add.(:aging, 'aging', "aging #{aging? ? 'on' : 'off'}", @start[:aging], aging?) if aging? != @start[:aging]
+          was = @start[:min_ls_interval]
+          add.(:min_ls_interval, 'MinLSInterval', "MinLSInterval #{was} s to #{@min_ls_interval} s", was, @min_ls_interval) if @min_ls_interval != was
+        end
+        rows
+      end
+    end
+
+    # Puts the area back as its file says: undoes every row of #changes,
+    # whoever made it. Each LSA keeps to MinLSInterval, so what changed in
+    # the last 5 s goes out when that runs out: deferred_ms, the longest
+    # wait. Answers { undone:, deferred_ms: }.
+    def reset
+      synchronize do
+        undone = changes
+        next { undone: [], deferred_ms: 0 } if undone.empty?
+
+        @flaps.each_value(&:kill)
+        @flaps.clear
+        behave_stop
+        fault_clear unless @faults.empty?
+        if @start
+          self.min_ls_interval = @start[:min_ls_interval] if @min_ls_interval != @start[:min_ls_interval]
+          self.aging = @start[:aging] if aging? != @start[:aging]
+          start unless running?
+        end
+        restore if flushed?
+        @links.each do |l|
+          set_metric(l, l.spec.metric)
+          l.spec.up? ? link_up(l) : link_down(l)
+        end
+        gone = down_adj_sids
+        @flushed_lsas.values.each { bring_back(_1) unless gone.include?(_1.key) }
+        wait = @held.keys.filter_map { deferred_ms(_1) }.max || 0
+        event :info, "reset to the topology file: #{undone.map { _1[:text] }.join('; ')}", undone: undone, deferred_ms: wait
+        { undone: undone, deferred_ms: wait }
+      end
+    end
+
+    def state(up) = up ? 'up' : 'down'
+    private :state
+
+    # The LSAs flushed on their own and not on their way back, as rows of
+    # #changes: a topology route by its prefix, another by its key.
+    def flushed_rows
+      gone = @flushed_lsas.reject { |k, _| @held.key?(k) }.except(*down_adj_sids)
+      return [] if gone.empty?
+
+      routes = @topology.all_routers.each_with_object({}) do |r, h|
+        { as_external: r.externals, summary: r.summaries }.each do |kind, list|
+          Array(list).each do |x|
+            h[[LsType.to_i(kind), IPAddr.new(x.prefix.to_s).to_i, IPAddr.new(rid_s(r.id)).to_i]] = "#{r.name} #{x.prefix}"
+          end
+        end
+      end
+      gone.map { |k, l| routes[k] ? [:route, routes[k], "#{routes[k]} withdrawn"] : [:lsa, describe(l), "#{describe(l)} flushed"] }
+    end
+    private :flushed_rows
+
+    # The keys of the Adj-SID LSAs that went with a down link.
+    def down_adj_sids = @links.reject(&:up?).flat_map { |l| sr_link_lsas(l).map(&:key) }
+    private :down_adj_sids
 
     # ---- views
 
@@ -684,6 +783,7 @@ module OSPFv2
           topology: { counts: @topology.counts, link_prefix: @topology.lsdb[:link_prefix] },
           graph: graph,
           links: @links.map(&:to_h),
+          changes: changes,
           event_seq: @event_seq
         }
       end
@@ -877,8 +977,8 @@ module OSPFv2
       return if due.empty?
       due.each_key { @held.delete(_1) }
       lsas = due.filter_map do |key, h|
-        l = @ls_db.lookup(key.dup)
-        next if l.nil? || @flushed_lsas.key?(key) # flushed again while it waited
+        reinsert(@flushed_lsas.delete(key)) if @flushed_lsas.key?(key) # coming back
+        l = @ls_db.lookup(key.dup) or next
         next if @ls_db.stale?(l.advertising_router) # stale since
         l.force_refresh(h[:floor])
       end
@@ -943,7 +1043,8 @@ module OSPFv2
             lsas_data([l]).merge(flushed: true)
     end
 
-    # A flushed LSA back in the database; a router LSA gets the links it
+    # A flushed LSA back in the database, in place of its MaxAge copy if
+    # that is still there; a router LSA gets the links it
     # has now, since link changes skip a router LSA that is not there.
     def reinsert(l)
       @ls_db << l
@@ -957,11 +1058,21 @@ module OSPFv2
     end
 
     # Brings back one LSA flushed on its own, above its flushed sequence
-    # number (its MaxAge copy kept it).
+    # number (its MaxAge copy kept it). Inside MinLSInterval of its flush
+    # it stays flushed, and held, until release puts it back: the router's
+    # ack of the MaxAge copy takes that one out of the database meanwhile
+    # (RFC 2328 14), and the new instance must not go with it.
     def bring_back(l)
-      @flushed_lsas.delete(l.key)
-      reinsert(l)
-      reoriginate l, "#{describe(l)} back"
+      now = mono
+      if @held.key?(l.key) || wait_for(l.key, now).positive?
+        hold(l.key, nil, "#{describe(l)} back", now)
+        ms = deferred_ms(l.key)
+        event :lsdb, "#{describe(l)} back: 1 LSA held by MinLSInterval, out in #{ms} ms", lsas_data([l]).merge(deferred_ms: ms)
+      else
+        @flushed_lsas.delete(l.key)
+        reinsert(l)
+        reoriginate l, "#{describe(l)} back"
+      end
     end
 
     # On a stop: a held instance takes its new sequence number now, with
@@ -969,8 +1080,8 @@ module OSPFv2
     # number while nobody is listening.
     def settle_held
       @held.each do |key, h|
-        l = @ls_db.lookup(key.dup)
-        l.force_refresh(h[:floor]) if l && !@flushed_lsas.key?(key)
+        reinsert(@flushed_lsas.delete(key)) if @flushed_lsas.key?(key)
+        @ls_db.lookup(key.dup)&.force_refresh(h[:floor])
       end
       @held.clear
     end
