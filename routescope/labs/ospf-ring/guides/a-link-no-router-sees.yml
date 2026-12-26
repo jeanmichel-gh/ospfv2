@@ -1,0 +1,109 @@
+# A guide: you do it, a step at a time, in routescope's Guides pane
+# (routescope docs/guides.md). The link is inside sim's area, r5c5--edge.
+name: A link fails where no router can see it
+description: >-
+  A link fails at the far end of the area, on no router of yours. What does
+  ospfd notice, and what does it do?
+
+start:
+  - name: ospfd has 300 OSPF routes
+    expect: { routes: { node: ospfd, count: 300 } }
+  - name: ospfd's database holds 281 LSAs
+    expect: { lsdb: { node: ospfd, count: 281 } }
+  - name: ospfd reaches the edge, 10.255.0.1/32, at cost 115
+    expect: { route: { node: ospfd, prefix: 10.255.0.1/32, cost: 115 } }
+
+steps:
+  - say: >-
+      Open the Simulated area, and find edge, behind r5c5 at the far corner.
+      Then open ospfd's OSPF routes. None of the grid's routers exists: sim
+      floods their LSAs, and ospfd does the arithmetic.
+    ask: How does ospfd know the cost to a router it has never spoken to?
+    open:
+      - { pane: area, node: sim }
+      - { pane: table, node: ospfd, table: routes, filter: 10.255.0.1/32 }
+    check:
+      - name: ospfd has the edge at cost 115
+        expect: { route: { node: ospfd, prefix: 10.255.0.1/32, cost: 115 } }
+    why: >-
+      Every router describes its own links in an LSA, and every router holds
+      all of them. ospfd adds the metrics along the shortest way.
+
+  - say: >-
+      Set the metric of the link r5c5--edge from 5 to 100. It is the only
+      way to the edge.
+    ask: What will the edge's cost be? And 50.0.1.0/24, an external it announces with metric 20?
+    fill: { node: sim, action: link.metric, link: r5c5--edge, metric: 100 }
+    open: { pane: table, node: ospfd, table: routes, filter: 10.255.0.1/32 }
+    check:
+      - name: the edge is at cost 210
+        expect: { route: { node: ospfd, prefix: 10.255.0.1/32, cost: 210 } }
+      - name: so is 50.0.1.0/24, whose own metric, T2 cost, is still 20
+        expect: { route: { node: ospfd, prefix: 50.0.1.0/24, cost: 210, path_type: ext2 } }
+    why: >-
+      95 more on the link is 95 more on the way. The external is of type 2,
+      so it keeps the metric it was announced with, and routers compare
+      that first. The way to the router that announces it got longer all
+      the same (RFC 2328 16.4).
+
+  - say: Put the metric back to 5, soon after.
+    ask: Will ospfd follow as fast as the first time?
+    fill: { node: sim, action: link.metric, link: r5c5--edge, metric: 5 }
+    open: { pane: table, node: ospfd, table: routes, filter: 10.255.0.1/32 }
+    check:
+      - name: the edge is at cost 115 again
+        within: 20
+        expect: { route: { node: ospfd, prefix: 10.255.0.1/32, cost: 115 } }
+    why: >-
+      A second change soon after the first waits twice. A router sends a new
+      version of one LSA at most every 5 seconds (RFC 2328 12.4), so sim
+      holds it until then. And ospfd ran SPF a moment ago, so it waits 5
+      seconds more before the next run, not 50 ms (RFC 8405). Up to 10 in
+      all: a link that flaps does not keep every router busy. OSPF · SPF
+      runs shows ospfd's wait, and sim's events its own.
+
+  - say: >-
+      Wait about 11 seconds, so that ospfd is quiet again. Then take the
+      link r5c5--edge down.
+    ask: >-
+      The edge is cut off. How many of the 300 routes go, and how many of
+      the 281 LSAs?
+    fill: { node: sim, action: link.down, link: r5c5--edge }
+    open: { pane: table, node: ospfd, table: routes }
+    check:
+      - name: ospfd has 49 routes left
+        expect: { routes: { node: ospfd, count: 49 } }
+      - name: its database still holds 281 LSAs
+        expect: { lsdb: { node: ospfd, count: 281 } }
+    why: >-
+      Nobody withdrew the edge's summaries and externals: their LSAs are
+      still in every database. But ospfd finds no way to the router that
+      announced them, so it does not use them (RFC 2328 16.2 and 16.4).
+
+  - say: Open OSPF · Compare, and look at the LSDB on every router.
+    ask: Do frr and bird see it as ospfd does?
+    open: { pane: compare }
+    check:
+      - name: frr holds the same 281 LSAs
+        expect: { lsdb: { node: frr, count: 281 } }
+      - name: so does bird
+        expect: { lsdb: { node: bird, count: 281 } }
+    why: >-
+      All of them agree on what was said, and each works out on its own what
+      follows. The database is what is said; the routing table is what
+      follows from it.
+
+  - say: >-
+      Restore the area. Its list says what you changed: one link down.
+    ask: Does anyone have to send the 250 routes again?
+    fill: { node: sim, action: reset }
+    check:
+      - name: ospfd has 300 routes again
+        within: 20
+        expect: { routes: { node: ospfd, count: 300 } }
+      - name: the edge is back at cost 115
+        within: 20
+        expect: { route: { node: ospfd, prefix: 10.255.0.1/32, cost: 115 } }
+    why: >-
+      Only the two routers at the ends of the link described themselves
+      anew. The routes were in the database all along, and became usable.
