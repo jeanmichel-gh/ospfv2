@@ -138,7 +138,9 @@ module OSPFv2
         l.down!
         reoriginate @ls_db.link_down(l.lsdb_link), "link #{l.name} down"
         # The link's Adj-SIDs go with it (RFC 8665 section 7.4.1).
-        sr_link_lsas(l).each { |x| flush_one(x, "link #{l.name} down: its Adj-SID") unless @flushed_lsas.key?(x.key) }
+        sr_link_lsas(l).each do |x|
+          @flushed_lsas.key?(x.key) ? @held.delete(x.key) : flush_one(x, "link #{l.name} down: its Adj-SID")
+        end
         l
       end
     end
@@ -210,8 +212,7 @@ module OSPFv2
     def refresh_all
       synchronize do
         next restore if flushed?
-        @flushed_lsas.each_value { reinsert(_1) }
-        @flushed_lsas.clear
+        @flushed_lsas.values.each { bring_back(_1) }
         reoriginate(@ls_db.all_proxied, 'refresh of all originated LSAs')
       end
     end
@@ -595,7 +596,10 @@ module OSPFv2
     def lsa_flush(type, ls_id, advr)
       synchronize do
         key = lsa_key(type, ls_id, advr)
-        next lsa_row(@flushed_lsas[key]) if @flushed_lsas.key?(key)
+        if @flushed_lsas.key?(key)
+          @held.delete(key) # it was on its way back
+          next lsa_row(@flushed_lsas[key])
+        end
         l = own_lsa(key)
         if l.equal?(@sim_lsa)
           raise PermissionError, "#{describe(l)} links the area to the router under test; stop the neighbor instead"
@@ -611,6 +615,7 @@ module OSPFv2
       synchronize do
         kind, key = route_key(router, prefix)
         row = if @flushed_lsas.key?(key)
+                @held.delete(key) # it was on its way back
                 lsa_row(@flushed_lsas[key]).merge(already: true)
               else
                 l = @ls_db.lookup(key.dup) or raise NotFound, "#{kind} #{prefix} of #{router} is not in the database"
@@ -877,8 +882,8 @@ module OSPFv2
       return if due.empty?
       due.each_key { @held.delete(_1) }
       lsas = due.filter_map do |key, h|
-        l = @ls_db.lookup(key.dup)
-        next if l.nil? || @flushed_lsas.key?(key) # flushed again while it waited
+        reinsert(@flushed_lsas.delete(key)) if @flushed_lsas.key?(key) # coming back
+        l = @ls_db.lookup(key.dup) or next
         next if @ls_db.stale?(l.advertising_router) # stale since
         l.force_refresh(h[:floor])
       end
@@ -943,7 +948,8 @@ module OSPFv2
             lsas_data([l]).merge(flushed: true)
     end
 
-    # A flushed LSA back in the database; a router LSA gets the links it
+    # A flushed LSA back in the database, in place of its MaxAge copy if
+    # that is still there; a router LSA gets the links it
     # has now, since link changes skip a router LSA that is not there.
     def reinsert(l)
       @ls_db << l
@@ -957,11 +963,21 @@ module OSPFv2
     end
 
     # Brings back one LSA flushed on its own, above its flushed sequence
-    # number (its MaxAge copy kept it).
+    # number (its MaxAge copy kept it). Inside MinLSInterval of its flush
+    # it stays flushed, and held, until release puts it back: the router's
+    # ack of the MaxAge copy takes that one out of the database meanwhile
+    # (RFC 2328 14), and the new instance must not go with it.
     def bring_back(l)
-      @flushed_lsas.delete(l.key)
-      reinsert(l)
-      reoriginate l, "#{describe(l)} back"
+      now = mono
+      if @held.key?(l.key) || wait_for(l.key, now).positive?
+        hold(l.key, nil, "#{describe(l)} back", now)
+        ms = deferred_ms(l.key)
+        event :lsdb, "#{describe(l)} back: 1 LSA held by MinLSInterval, out in #{ms} ms", lsas_data([l]).merge(deferred_ms: ms)
+      else
+        @flushed_lsas.delete(l.key)
+        reinsert(l)
+        reoriginate l, "#{describe(l)} back"
+      end
     end
 
     # On a stop: a held instance takes its new sequence number now, with
@@ -969,8 +985,8 @@ module OSPFv2
     # number while nobody is listening.
     def settle_held
       @held.each do |key, h|
-        l = @ls_db.lookup(key.dup)
-        l.force_refresh(h[:floor]) if l && !@flushed_lsas.key?(key)
+        reinsert(@flushed_lsas.delete(key)) if @flushed_lsas.key?(key)
+        @ls_db.lookup(key.dup)&.force_refresh(h[:floor])
       end
       @held.clear
     end

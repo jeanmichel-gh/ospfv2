@@ -813,6 +813,8 @@ defaults plus `NET_RAW` and `NET_ADMIN`, to write its configuration and install 
 * Flushing one LSA, or withdrawing an external or summary, is premature aging (RFC 2328
   14.1): MaxAge, the same sequence number. Only LSAs the simulator originates can be
   flushed, and not its own router LSA, which ties the area to the router under test.
+  An LSA advertised again inside MinLSInterval of its flush stays flushed until that runs
+  out, then goes out, whether the router acked the flush meanwhile or not.
 
 Supported: router, network, summary, ASBR summary, AS external and TE opaque LSAs;
 hello, DD, LS request, LS update and LS ack packets; null authentication.
