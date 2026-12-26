@@ -141,9 +141,19 @@ class TestWebServer < Test::Unit::TestCase
     assert_equal 400, post('/api/min-ls-interval', '{}')[0]
   end
 
+  def test_reset
+    assert_equal [], JSON.parse(get('/api/state')[2])['changes']
+    post('/api/links/1/metric', '{"metric":77}')
+    row = JSON.parse(get('/api/state')[2])['changes'].first
+    assert_equal ['metric', 77, "#{@sim.links.first.name} metric 10 to 77"], row.values_at('kind', 'to', 'text')
+    assert_equal({ 'undone' => [row], 'deferred_ms' => 0 }, JSON.parse(post('/api/reset')[2]))
+    assert_equal [], JSON.parse(get('/api/state')[2])['changes']
+    assert_includes JSON.parse(get('/api/info')[2])['routes'], 'POST /api/reset'
+  end
+
   def test_every_new_post_needs_the_header
     %w[/api/lsa/refresh /api/lsa/flush /api/routes/withdraw /api/routes/advertise /api/min-ls-interval
-       /api/fault /api/fault/clear].each do |path|
+       /api/fault /api/fault/clear /api/reset].each do |path|
       assert_equal 403, @app.call('POST', path, {}, '{}', {})[0], path
     end
   end

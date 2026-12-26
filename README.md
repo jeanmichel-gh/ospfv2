@@ -171,7 +171,7 @@ The dashboard listens on 127.0.0.1 unless you pass an address. The JSON API behi
 
 | Method | Path | |
 | --- | --- | --- |
-| GET | `/api/state` | neighbor (the adjacency with the DR), neighbors (every router heard, its role and our state with it), counts, graph, links; with SR, a graph node has `srgb` and `sid` |
+| GET | `/api/state` | neighbor (the adjacency with the DR), neighbors (every router heard, its role and our state with it), counts, graph, links, `changes` (what is not as the topology file says); with SR, a graph node has `srgb` and `sid` |
 | GET | `/api/lsdb` | LSA rows, an opaque one with `opaque_type` and `opaque_id`; `?detail=1` decodes them as ospfd's `show.database` does; `/api/lsdb.txt?format=junos\|ios&verbose=1` for text |
 | GET | `/api/lsa?type=router&id=0.1.0.1&advr=0.1.0.1` | one LSA, verbose |
 | GET | `/api/info` | `daemon`, `version`, `api` and every route served |
@@ -179,6 +179,7 @@ The dashboard listens on 127.0.0.1 unless you pass an address. The JSON API behi
 | GET | `/api/events/stream?since=N` | the same, one JSON line each as they happen, in ospfd's `events.subscribe` shapes, a keepalive line after 15 quiet seconds; 8 streams at most |
 | POST | `/api/links/:id/up\|down\|toggle\|flap\|metric` | flap takes `{"count":3,"interval":5}`, metric `{"metric":20}` |
 | POST | `/api/refresh`, `/api/flush`, `/api/aging` | aging takes `{"on":true}` |
+| POST | `/api/reset` | puts the area back as its topology file says: links, metrics, withdrawn routes, flushed LSAs, faults, a behaviour, hellos, aging and MinLSInterval, whoever changed them. `/api/state`'s `changes` lists what it will undo. It answers `undone`, that list, and `deferred_ms`, how long MinLSInterval holds the last LSA |
 | POST | `/api/lsa/refresh`, `/api/lsa/flush` | one LSA the simulator originates: `{"type":"router","id":"0.1.0.1","advr":"0.1.0.1"}`; an opaque one by type `link_local`, `area` or `domain` and its opaque link state ID: `{"type":"area","id":"4.0.0.0","advr":"0.1.0.1"}` |
 | POST | `/api/routes/withdraw`, `/api/routes/advertise` | one of the topology's externals or summaries: `{"router":"edge","prefix":"50.0.0.0/24"}` |
 | POST | `/api/min-ls-interval` | `{"seconds":2}`, from 0 to 5 |

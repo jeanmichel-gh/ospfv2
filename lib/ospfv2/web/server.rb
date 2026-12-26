@@ -81,6 +81,9 @@ module OSPFv2
           s.sim.flush_all
           s.send(:json, 200, ok: true)
         end,
+        # The area as its topology file says, whoever changed it. The list of
+        # what it will undo is /api/state's changes.
+        %w[POST /api/reset] => ->(s, _q, _b) { s.send(:json, 200, s.sim.reset) },
         %w[POST /api/aging] => lambda do |s, _q, b|
           s.sim.aging = s.send(:body, b)['on'] ? true : false
           s.send(:json, 200, aging: s.sim.aging?)
