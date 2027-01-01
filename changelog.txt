@@ -1,5 +1,6 @@
 === Unreleased
 
+* The license is BSD 2-Clause. It was the GPL, or Ruby's old conditions
 * The labs bgp-ibgp and isis-bgp are gone, with examples/bgp-lab and
   examples/isis-bgp-lab. ospf-bgp has the same iBGP mesh, and takes
   bgp-ibgp's link-down scenario. lab new --bgp and --isis-bgp make
