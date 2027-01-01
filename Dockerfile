@@ -15,7 +15,7 @@ FROM ruby:${RUBY_VERSION}-slim AS base
 LABEL org.opencontainers.image.title="ospfv2" \
       org.opencontainers.image.description="OSPFv2 neighbor and topology simulator" \
       org.opencontainers.image.source="https://github.com/jeanmichel-gh/ospfv2" \
-      org.opencontainers.image.licenses="GPL-3.0-or-later"
+      org.opencontainers.image.licenses="BSD-2-Clause"
 
 WORKDIR /app
 # bfd4r's require path is its root: bfd/ and bfd4r.rb.
@@ -26,7 +26,7 @@ COPY lib/ lib/
 COPY bin/ bin/
 COPY examples/ examples/
 COPY routescope/ routescope/
-COPY ospfv2.gemspec LICENSE.txt COPYING README.md changelog.txt ./
+COPY ospfv2.gemspec LICENSE.txt README.md changelog.txt ./
 ENV PATH=/app/bin:/bfd4r/exe:$PATH \
     RUBYLIB=/bfd4r \
     RUBYOPT=--disable-did_you_mean

@@ -18,14 +18,14 @@ Gem::Specification.new do |spec|
     SPF, routes in the Linux kernel, configured in Junos style.
   DESC
   spec.homepage      = 'https://github.com/jeanmichel-gh/ospfv2'
-  spec.license       = 'GPL-3.0-or-later'
+  spec.license       = 'BSD-2-Clause'
   spec.required_ruby_version = '>= 3.2' # the owner's floor for the routers, as bfd4r
 
   spec.metadata['source_code_uri'] = spec.homepage
   spec.metadata['changelog_uri']   = "#{spec.homepage}/blob/master/changelog.txt"
   spec.metadata['rubygems_mfa_required'] = 'true'
 
-  spec.files = Dir['lib/**/*', 'bin/*', 'examples/**/*', 'routescope/labs/**/{*,.gitignore}', 'LICENSE.txt', 'COPYING', 'README.md', 'changelog.txt']
+  spec.files = Dir['lib/**/*', 'bin/*', 'examples/**/*', 'routescope/labs/**/{*,.gitignore}', 'LICENSE.txt', 'README.md', 'changelog.txt']
   spec.bindir        = 'bin'
   spec.executables   = %w[ospfv2 ospfd ospf-cli]
   spec.require_paths = ['lib']

@@ -850,4 +850,4 @@ worth rewriting next.
 
 ## License
 
-GPL-3.0-or-later. Copyright Jean-Michel Esnault.
+BSD 2-Clause, see `LICENSE.txt`. Copyright Jean-Michel Esnault.
